@@ -17,6 +17,7 @@ export interface TableData extends Record<string, unknown> {
     color: string | null;
     columns: Column[];
     note: string;
+    line: number | null;
 }
 
 export interface Position {
@@ -58,6 +59,7 @@ export function parse(dbml: string, positions: Record<string, Position>): ParseR
                     name: id,
                     color: table.headerColor ?? null,
                     note: noteText(table.note),
+                    line: (table.token as { start?: { line?: number } } | undefined)?.start?.line ?? null,
                     columns: table.fields.map((field) => ({
                         name: field.name,
                         type: field.type?.type_name ?? '',

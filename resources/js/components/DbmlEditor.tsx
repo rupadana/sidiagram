@@ -82,10 +82,12 @@ export default function DbmlEditor({
     text,
     awareness,
     readOnly,
+    jump,
 }: {
     text: Y.Text;
     awareness: Awareness;
     readOnly: boolean;
+    jump: { line: number } | null;
 }) {
     const host = useRef<HTMLDivElement>(null);
     const view = useRef<EditorView | null>(null);
@@ -112,6 +114,17 @@ export default function DbmlEditor({
 
         return () => view.current?.destroy();
     }, [text, awareness, readOnly]);
+
+    useEffect(() => {
+        const editor = view.current;
+        if (!editor || !jump || jump.line > editor.state.doc.lines) return;
+
+        const { from } = editor.state.doc.line(jump.line);
+        editor.dispatch({
+            selection: { anchor: from },
+            effects: EditorView.scrollIntoView(from, { y: 'start', yMargin: 24 }),
+        });
+    }, [jump]);
 
     return (
         <div

@@ -68,6 +68,8 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     const [pane, setPane] = useState<'code' | 'diagram'>('diagram');
     const canvas = useRef<HTMLDivElement>(null);
     const [flow, setFlow] = useState<ReactFlowInstance<Node<TableData>>>();
+    // A fresh object per click, so clicking the same table again still scrolls back to it.
+    const [jump, setJump] = useState<{ line: number } | null>(null);
 
     const autoArrange = () => {
         const layout = arrange(nodes, edges);
@@ -273,7 +275,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                     className={`${pane === 'code' ? 'flex' : 'hidden'} w-full min-w-0 flex-col bg-zinc-50 md:flex md:w-[var(--split)] dark:bg-zinc-900`}
                 >
                     <div className="min-h-0 flex-1">
-                        <DbmlEditor text={text} awareness={awareness} readOnly={!can.update} />
+                        <DbmlEditor text={text} awareness={awareness} readOnly={!can.update} jump={jump} />
                     </div>
                     {error && (
                         <div className="flex items-start gap-2 border-t border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
@@ -312,6 +314,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                         nodeTypes={nodeTypes}
                         onNodesChange={onNodesChange}
                         onEdgesChange={onEdgesChange}
+                        onNodeClick={(_, node) => node.data.line && setJump({ line: node.data.line })}
                         onNodeDragStop={(_, node) =>
                             can.update &&
                             positions.set(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
