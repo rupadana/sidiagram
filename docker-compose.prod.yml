@@ -1,4 +1,7 @@
-# Production stack: Caddy (HTTPS) -> app, websockets on the same domain -> Reverb, data in MariaDB.
+# Production stack behind an external reverse proxy (e.g. BunkerWeb) that terminates HTTPS:
+#   https://APP_DOMAIN/       -> http://<this host>:18000 (app)
+#   https://APP_DOMAIN/app/   -> http://<this host>:18080 (Reverb, websocket)
+# Only the proxy should reach 18000/18080: allow its IP in this host's firewall.
 # The image is built and pushed to GHCR by CI on every push to main.
 #   cp .env.production.example .env.production   # then fill it in
 #   docker login ghcr.io   # private package: a token with read:packages
@@ -44,6 +47,7 @@ services:
         environment: *env
         depends_on:
             mariadb: { condition: service_healthy }
+        ports: ['18000:8000']
         restart: unless-stopped
         logging: *logging
 
@@ -52,33 +56,9 @@ services:
         command: ['sidiagram', 'reverb:start']
         environment: *env
         depends_on: [app]
+        ports: ['18080:8080']
         restart: unless-stopped
         logging: *logging
-
-    caddy:
-        image: caddy:2-alpine
-        environment:
-            APP_DOMAIN: ${APP_DOMAIN}
-        configs:
-            - source: caddyfile
-              target: /etc/caddy/Caddyfile
-        ports: ['80:80', '443:443', '443:443/udp']
-        volumes: [caddy_data:/data, caddy_config:/config]
-        depends_on: [app, reverb]
-        restart: unless-stopped
-        logging: *logging
-
-configs:
-    caddyfile:
-        content: |
-            {$$APP_DOMAIN} {
-              encode zstd gzip
-              @websocket path /app/*
-              reverse_proxy @websocket reverb:8080
-              reverse_proxy app:8000
-            }
 
 volumes:
     mariadb:
-    caddy_data:
-    caddy_config:
