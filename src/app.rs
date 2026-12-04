@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
 
@@ -19,12 +19,14 @@ pub fn configure() -> ApplicationBuilder {
                 .web(routes::web::routes)
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
+                .routes(routes::mcp::routes)
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
+            // Docker networks use private ranges; in production only the reverse proxy can reach the app port.
+            middleware.trust_proxies(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]);
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                web.append(inertia::middleware(HandleInertiaRequests));
             });
         })
 }

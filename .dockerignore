@@ -1,0 +1,13 @@
+.git
+.claude
+.agents
+.github
+.env
+.env.*
+!.env.example
+target
+node_modules
+public/build
+public/hot
+storage
+bootstrap/ssr

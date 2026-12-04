@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import '@xyflow/react/dist/style.css';
 
 @source '../js';
 
@@ -6,9 +7,111 @@
 @source not '../../storage';
 @source not '../../target';
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
     --font-sans:
         'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
-    --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#app {
+    height: 100%;
+}
+
+/* Syntax colors per theme, each checked at 4.5:1 or better against the editor background... */
+:root {
+    --cm-keyword: #0f766e;
+    --cm-string: #15803d;
+    --cm-comment: #71717a;
+    --cm-number: #b45309;
+    --cm-type: #1d4ed8;
+    --cm-operator: #be185d;
+}
+
+.dark {
+    --cm-keyword: #5eead4;
+    --cm-string: #86efac;
+    --cm-comment: #a1a1aa;
+    --cm-number: #fbbf24;
+    --cm-type: #93c5fd;
+    --cm-operator: #f9a8d4;
+}
+
+@layer base {
+    a[href],
+    button:not(:disabled),
+    summary,
+    select:not(:disabled),
+    label[for],
+    label:has(> input[type='checkbox']),
+    input[type='checkbox']:not(:disabled),
+    [role='button'] {
+        cursor: pointer;
+    }
+
+    button:disabled,
+    select:disabled,
+    input:disabled {
+        cursor: not-allowed;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--color-teal-600);
+        outline-offset: 2px;
+    }
+
+    .dark :focus-visible {
+        outline-color: var(--color-teal-400);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+.react-flow__attribution {
+    display: none;
+}
+
+.dark .react-flow__controls-button {
+    background: var(--color-zinc-800);
+    border-color: var(--color-zinc-700);
+    fill: var(--color-zinc-200);
+}
+
+.dark .react-flow__minimap {
+    background: var(--color-zinc-900);
+}
+
+.cm-editor {
+    height: 100%;
+    font-size: 13px;
+}
+
+.cm-editor .cm-scroller {
+    font-family: var(--font-mono);
+}
+
+.cm-ySelectionInfo {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    opacity: 1 !important;
+}
+
+/* React Flow defaults to `color-scheme: light dark` (follows the OS); follow the app's theme toggle instead. */
+.react-flow {
+    color-scheme: light;
+}
+
+.dark .react-flow {
+    color-scheme: dark;
 }

@@ -1,0 +1,89 @@
+# Production stack: Caddy (HTTPS) -> app, websockets on the same domain -> Reverb, data in MariaDB.
+#   cp .env.production.example .env.production   # then fill it in
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+
+x-logging: &logging
+    driver: json-file
+    options: { max-size: 10m, max-file: '3' }
+
+x-env: &env
+    APP_URL: https://${APP_DOMAIN:?set APP_DOMAIN}
+    APP_KEY: ${APP_KEY:?set APP_KEY}
+    DB_CONNECTION: mariadb
+    DATABASE_URL: mariadb://sidiagram:${DB_PASSWORD:?set DB_PASSWORD}@mariadb:3306/sidiagram
+    REVERB_APP_ID: ${REVERB_APP_ID:?set REVERB_APP_ID}
+    REVERB_APP_KEY: ${REVERB_APP_KEY:?set REVERB_APP_KEY}
+    REVERB_APP_SECRET: ${REVERB_APP_SECRET:?set REVERB_APP_SECRET}
+    # Server-to-server broadcasts stay on the internal network.
+    REVERB_HOST: reverb
+    REVERB_PORT: 8080
+    REVERB_SCHEME: http
+
+services:
+    mariadb:
+        image: mariadb:11.8
+        environment:
+            MARIADB_DATABASE: sidiagram
+            MARIADB_USER: sidiagram
+            MARIADB_PASSWORD: ${DB_PASSWORD}
+            MARIADB_RANDOM_ROOT_PASSWORD: 'yes'
+        volumes: [mariadb:/var/lib/mysql]
+        healthcheck:
+            test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+            interval: 5s
+            timeout: 5s
+            retries: 20
+        restart: unless-stopped
+        logging: *logging
+
+    app:
+        build:
+            context: .
+            args:
+                # Browsers reach Reverb through Caddy on the public domain.
+                VITE_REVERB_APP_KEY: ${REVERB_APP_KEY}
+                VITE_REVERB_HOST: ${APP_DOMAIN}
+                VITE_REVERB_PORT: 443
+                VITE_REVERB_SCHEME: https
+        image: sidiagram:latest
+        environment: *env
+        depends_on:
+            mariadb: { condition: service_healthy }
+        restart: unless-stopped
+        logging: *logging
+
+    reverb:
+        image: sidiagram:latest
+        command: ['sidiagram', 'reverb:start']
+        environment: *env
+        depends_on: [app]
+        restart: unless-stopped
+        logging: *logging
+
+    caddy:
+        image: caddy:2-alpine
+        environment:
+            APP_DOMAIN: ${APP_DOMAIN}
+        configs:
+            - source: caddyfile
+              target: /etc/caddy/Caddyfile
+        ports: ['80:80', '443:443', '443:443/udp']
+        volumes: [caddy_data:/data, caddy_config:/config]
+        depends_on: [app, reverb]
+        restart: unless-stopped
+        logging: *logging
+
+configs:
+    caddyfile:
+        content: |
+            {$$APP_DOMAIN} {
+              encode zstd gzip
+              @websocket path /app/*
+              reverse_proxy @websocket reverb:8080
+              reverse_proxy app:8000
+            }
+
+volumes:
+    mariadb:
+    caddy_data:
+    caddy_config:

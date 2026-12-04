@@ -1,0 +1,8 @@
+{
+    "version": "0.0.1",
+    "configurations": [
+        { "name": "app", "runtimeExecutable": "cargo", "runtimeArgs": ["run"], "port": 8000 },
+        { "name": "vite", "runtimeExecutable": "npx", "runtimeArgs": ["vp", "dev"], "port": 5173 },
+        { "name": "reverb", "runtimeExecutable": "cargo", "runtimeArgs": ["run", "--", "reverb:start"], "port": 8080 }
+    ]
+}

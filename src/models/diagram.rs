@@ -1,0 +1,106 @@
+use laravel::auth::{Access, policy};
+use laravel::model::{create, model};
+use laravel::time::Timestamp;
+
+use crate::models::{Role, User, Workspace, WorkspaceMember, workspace::access};
+use crate::support::diagram_doc::{DiagramDoc, SAMPLE_DBML};
+
+#[model]
+pub struct Diagram {
+    pub id: u64,
+    pub workspace_id: u64,
+    pub created_by: u64,
+    pub name: String,
+    #[serde(skip)]
+    pub state: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl Diagram {
+    pub async fn create_in(workspace: &Workspace, creator: &User, name: &str) -> laravel::Result<Self> {
+        let state = DiagramDoc::with_dbml(SAMPLE_DBML)?.state();
+
+        let diagram = create!(Diagram {
+            workspace_id: workspace.id,
+            created_by: creator.id,
+            name,
+            state,
+        })
+        .await?;
+
+        create!(DiagramMember {
+            diagram_id: diagram.id,
+            user_id: creator.id,
+            role: Role::Owner,
+        })
+        .await?;
+
+        Ok(diagram)
+    }
+
+    /// The higher of the user's workspace role and any role granted on this diagram directly.
+    pub async fn role_of(&self, user: &User) -> laravel::Result<Option<Role>> {
+        let workspace_role = WorkspaceMember::query()
+            .filter(WorkspaceMember::workspace_id.eq(self.workspace_id) & WorkspaceMember::user_id.eq(user.id))
+            .value(WorkspaceMember::role)
+            .await?;
+
+        let diagram_role = DiagramMember::query()
+            .filter(DiagramMember::diagram_id.eq(self.id) & DiagramMember::user_id.eq(user.id))
+            .value(DiagramMember::role)
+            .await?;
+
+        Ok(workspace_role.max(diagram_role))
+    }
+
+    /// Every diagram the user can open, through workspace membership or a direct share.
+    pub async fn visible_to(user: &User) -> laravel::Result<Vec<Self>> {
+        let workspace_ids = WorkspaceMember::query()
+            .filter(WorkspaceMember::user_id.eq(user.id))
+            .pluck(WorkspaceMember::workspace_id)
+            .await?;
+
+        let shared_ids = DiagramMember::query()
+            .filter(DiagramMember::user_id.eq(user.id))
+            .pluck(DiagramMember::diagram_id)
+            .await?;
+
+        Diagram::query()
+            .filter(Diagram::workspace_id.is_in(workspace_ids) | Diagram::id.is_in(shared_ids))
+            .order_by(Diagram::updated_at.desc())
+            .get()
+            .await
+    }
+}
+
+#[model]
+pub struct DiagramMember {
+    pub id: u64,
+    pub diagram_id: u64,
+    pub user_id: u64,
+    pub role: Role,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+pub struct DiagramPolicy;
+
+#[policy]
+impl DiagramPolicy {
+    pub async fn view(user: &User, diagram: &Diagram) -> laravel::Result<Access> {
+        Ok(access(diagram.role_of(user).await?, Role::Viewer))
+    }
+
+    pub async fn update(user: &User, diagram: &Diagram) -> laravel::Result<Access> {
+        Ok(access(diagram.role_of(user).await?, Role::Editor))
+    }
+
+    pub async fn share(user: &User, diagram: &Diagram) -> laravel::Result<Access> {
+        Ok(access(diagram.role_of(user).await?, Role::Admin))
+    }
+
+    pub async fn delete(user: &User, diagram: &Diagram) -> laravel::Result<Access> {
+        Ok(access(diagram.role_of(user).await?, Role::Admin))
+    }
+}

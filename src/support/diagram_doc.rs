@@ -1,0 +1,181 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Map, Value};
+use yrs::types::ToJson;
+use yrs::updates::decoder::Decode;
+use yrs::{Any, Doc, GetString, Map as _, OffsetKind, Options, ReadTxn, StateVector, Text, Transact, Update};
+
+pub const SAMPLE_DBML: &str = r#"Table users {
+  id integer [pk, increment]
+  name varchar
+  email varchar [unique]
+  created_at timestamp
+}
+
+Table posts {
+  id integer [pk, increment]
+  user_id integer [ref: > users.id]
+  title varchar
+  body text
+  created_at timestamp
+}
+"#;
+
+/// A diagram's collaborative document: `Y.Text("dbml")` plus `Y.Map("positions")`.
+pub struct DiagramDoc {
+    doc: Doc,
+}
+
+impl DiagramDoc {
+    pub fn load(state: &str) -> laravel::Result<Self> {
+        let doc = Doc::with_options(Options {
+            offset_kind: OffsetKind::Utf16,
+            ..Options::default()
+        });
+
+        if !state.is_empty() {
+            let bytes = decode(state)?;
+            let update = Update::decode_v1(&bytes).map_err(invalid_state)?;
+            doc.transact_mut().apply_update(update).map_err(invalid_state)?;
+        }
+
+        Ok(Self { doc })
+    }
+
+    pub fn with_dbml(dbml: &str) -> laravel::Result<Self> {
+        let doc = Self::load("")?;
+        doc.replace_dbml(dbml);
+
+        Ok(doc)
+    }
+
+    pub fn state(&self) -> String {
+        STANDARD.encode(self.doc.transact().encode_state_as_update_v1(&StateVector::default()))
+    }
+
+    pub fn dbml(&self) -> String {
+        let text = self.doc.get_or_insert_text("dbml");
+        text.get_string(&self.doc.transact())
+    }
+
+    pub fn positions(&self) -> Value {
+        let positions = self.doc.get_or_insert_map("positions");
+        let txn = self.doc.transact();
+
+        let entries: Map<String, Value> = positions
+            .iter(&txn)
+            .map(|(key, value)| {
+                let json = serde_json::to_value(value.to_json(&txn)).unwrap_or(Value::Null);
+                (key.to_string(), json)
+            })
+            .collect();
+
+        Value::Object(entries)
+    }
+
+    /// Applies a client update and returns whether it changed anything.
+    pub fn apply(&self, update: &[u8]) -> laravel::Result<()> {
+        let update = Update::decode_v1(update).map_err(invalid_state)?;
+        self.doc.transact_mut().apply_update(update).map_err(invalid_state)
+    }
+
+    /// Replaces the DBML text and returns the update to broadcast.
+    pub fn replace_dbml(&self, dbml: &str) -> Vec<u8> {
+        let text = self.doc.get_or_insert_text("dbml");
+        let mut txn = self.doc.transact_mut();
+
+        let len = text.len(&txn);
+        text.remove_range(&mut txn, 0, len);
+        text.insert(&mut txn, 0, dbml);
+
+        txn.encode_update_v1()
+    }
+
+    /// Replaces `old` with `new` when `old` occurs exactly once, returning the update to broadcast.
+    pub fn edit_dbml(&self, old: &str, new: &str) -> Result<Vec<u8>, String> {
+        let current = self.dbml();
+
+        let matches = if old.is_empty() {
+            0
+        } else {
+            current.matches(old).count()
+        };
+        if matches != 1 {
+            return Err(format!(
+                "old_text must occur exactly once in the DBML, found {matches} occurrences"
+            ));
+        }
+
+        let byte_index = current.find(old).unwrap_or_default();
+        let index = utf16_len(&current[..byte_index]);
+
+        let text = self.doc.get_or_insert_text("dbml");
+        let mut txn = self.doc.transact_mut();
+        text.remove_range(&mut txn, index, utf16_len(old));
+        text.insert(&mut txn, index, new);
+
+        Ok(txn.encode_update_v1())
+    }
+
+    pub fn set_position(&self, table: &str, x: f64, y: f64) -> Vec<u8> {
+        let positions = self.doc.get_or_insert_map("positions");
+        let mut txn = self.doc.transact_mut();
+
+        positions.insert(
+            &mut txn,
+            table,
+            Any::from(std::collections::HashMap::from([
+                ("x".to_string(), Any::from(x)),
+                ("y".to_string(), Any::from(y)),
+            ])),
+        );
+
+        txn.encode_update_v1()
+    }
+}
+
+pub fn encode(bytes: &[u8]) -> String {
+    STANDARD.encode(bytes)
+}
+
+pub fn decode(value: &str) -> laravel::Result<Vec<u8>> {
+    STANDARD.decode(value).map_err(invalid_state)
+}
+
+fn utf16_len(value: &str) -> u32 {
+    value.encode_utf16().count() as u32
+}
+
+fn invalid_state(error: impl std::fmt::Display) -> laravel::Error {
+    laravel::abort_with(422, format!("Invalid document update: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_round_trip_through_state() {
+        let doc = DiagramDoc::with_dbml("Table a {\n  id int\n}\n").unwrap();
+
+        doc.edit_dbml("id int", "id bigint").unwrap();
+        doc.set_position("a", 10.0, 20.0);
+
+        let reloaded = DiagramDoc::load(&doc.state()).unwrap();
+        assert_eq!(reloaded.dbml(), "Table a {\n  id bigint\n}\n");
+        assert_eq!(reloaded.positions()["a"]["x"], 10.0);
+
+        assert!(reloaded.edit_dbml("missing", "x").is_err());
+    }
+
+    #[test]
+    fn remote_updates_merge() {
+        let server = DiagramDoc::with_dbml("Table a {}").unwrap();
+        let client = DiagramDoc::load(&server.state()).unwrap();
+
+        let update = client.edit_dbml(" a ", " émoji_b ").unwrap();
+        server.apply(&update).unwrap();
+
+        assert_eq!(server.dbml(), "Table émoji_b {}");
+    }
+}

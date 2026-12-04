@@ -1,1 +1,9 @@
-pub mod welcome;
+pub mod api_tokens;
+pub mod auth;
+pub mod dashboard;
+pub mod diagram_members;
+pub mod diagram_states;
+pub mod diagrams;
+pub mod mcp;
+pub mod workspace_members;
+pub mod workspaces;
