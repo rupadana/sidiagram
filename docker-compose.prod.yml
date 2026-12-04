@@ -1,6 +1,9 @@
 # Production stack: Caddy (HTTPS) -> app, websockets on the same domain -> Reverb, data in MariaDB.
+# The image is built and pushed to GHCR by CI on every push to main.
 #   cp .env.production.example .env.production   # then fill it in
-#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+#   docker login ghcr.io   # private package: a token with read:packages
+#   docker compose -f docker-compose.prod.yml --env-file .env.production pull
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
 
 x-logging: &logging
     driver: json-file
@@ -37,15 +40,7 @@ services:
         logging: *logging
 
     app:
-        build:
-            context: .
-            args:
-                # Browsers reach Reverb through Caddy on the public domain.
-                VITE_REVERB_APP_KEY: ${REVERB_APP_KEY}
-                VITE_REVERB_HOST: ${APP_DOMAIN}
-                VITE_REVERB_PORT: 443
-                VITE_REVERB_SCHEME: https
-        image: sidiagram:latest
+        image: &image ghcr.io/rupadana/sidiagram:${IMAGE_TAG:-latest}
         environment: *env
         depends_on:
             mariadb: { condition: service_healthy }
@@ -53,7 +48,7 @@ services:
         logging: *logging
 
     reverb:
-        image: sidiagram:latest
+        image: *image
         command: ['sidiagram', 'reverb:start']
         environment: *env
         depends_on: [app]

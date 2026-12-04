@@ -30,14 +30,18 @@ cargo run -- reverb:start      # websockets on :8080
 
 ## Production (Docker)
 
-`docker-compose.prod.yml` runs the app, Reverb, MariaDB and Caddy. Caddy serves HTTPS for your domain and forwards websockets (`/app/*`) to Reverb, so browsers connect over `wss://` on port 443. Data lives in the `mariadb` volume.
+Every push to `main` that passes CI publishes `ghcr.io/rupadana/sidiagram` with the tags `latest` and `sha-<commit>`. The image holds no domain or keys; it reads them from the environment at runtime.
+
+`docker-compose.prod.yml` runs that image (app and Reverb), MariaDB and Caddy. Caddy serves HTTPS for your domain and forwards websockets (`/app/*`) to Reverb, so browsers connect over `wss://` on port 443. Data lives in the `mariadb` volume.
 
 ```sh
 cp .env.production.example .env.production   # set APP_DOMAIN, APP_KEY, DB_PASSWORD, REVERB_APP_*
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+docker login ghcr.io                          # the package is private: use a token with read:packages
+docker compose -f docker-compose.prod.yml --env-file .env.production pull
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d
 ```
 
-Point the domain's DNS at the server and open ports 80 and 443 first, so Caddy can get a certificate. The Reverb key and domain are baked into the frontend at build time, so rebuild after changing them. Migrations run when the app container starts.
+Point the domain's DNS at the server and open ports 80 and 443 first, so Caddy can get a certificate. Migrations run when the app container starts. To deploy a new version, run `pull` and `up -d` again; to roll back, set `IMAGE_TAG=sha-<commit>`.
 
 ## Connect an AI assistant
 

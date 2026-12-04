@@ -1,9 +1,10 @@
-import { echo, useEchoPresence } from '@laravel/echo-react';
+import { configureEcho, echo, echoIsConfigured, useEchoPresence } from '@laravel/echo-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 
 import { colorFor } from '../components/ui';
+import type { ReverbClient } from '../types';
 
 export interface Collaborator {
     id: number;
@@ -20,7 +21,13 @@ const FLUSH_DELAY = 150;
  * Keeps a Yjs document in sync with the server. Local edits are sent to the server, which merges them
  * and relays them over the diagram's presence channel; cursors travel as client whispers.
  */
-export function useCollab(diagramId: number, initialState: string, user: { id: number; name: string }) {
+export function useCollab(
+    diagramId: number,
+    initialState: string,
+    user: { id: number; name: string },
+    reverb: ReverbClient,
+) {
+    connect(reverb);
     const { doc, awareness } = useMemo(() => {
         const doc = new Y.Doc();
         if (initialState) Y.applyUpdate(doc, fromBase64(initialState), REMOTE);
@@ -167,4 +174,23 @@ function toBase64(bytes: Uint8Array) {
 
 function fromBase64(value: string) {
     return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+}
+
+// Read at runtime from the server so one image works on any domain; Echo connects lazily on first use.
+function connect(reverb: ReverbClient) {
+    if (echoIsConfigured()) return;
+
+    const scheme = reverb.scheme ?? location.protocol.replace(':', '');
+    const port = reverb.port ?? (Number(location.port) || (scheme === 'https' ? 443 : 80));
+
+    configureEcho({
+        broadcaster: 'reverb',
+        key: reverb.key ?? '',
+        wsHost: reverb.host ?? location.hostname,
+        wsPort: port,
+        wssPort: port,
+        forceTLS: scheme === 'https',
+        enabledTransports: ['ws', 'wss'],
+        namespace: false,
+    });
 }

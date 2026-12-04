@@ -50,8 +50,9 @@ interface Props {
 const nodeTypes: NodeTypes = { table: TableNode };
 
 export default function Show({ diagram, state, workspace, can, members }: Props) {
-    const user = usePage<SharedProps>().props.auth.user!;
-    const { doc, awareness, members: online, status } = useCollab(diagram.id, state, user);
+    const { auth, reverb } = usePage<SharedProps>().props;
+    const user = auth.user!;
+    const { doc, awareness, members: online, status } = useCollab(diagram.id, state, user, reverb);
     const connection = useConnectionStatus();
     const { dark } = useTheme();
 

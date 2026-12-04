@@ -2,6 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::config::services::ReverbClient;
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -13,6 +14,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         Ok(props! {
             name => laravel::config().app.name.clone(),
             auth => json!({ "user": user }),
+            reverb => laravel::config().section::<ReverbClient>().clone(),
         })
     }
 

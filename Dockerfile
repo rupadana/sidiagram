@@ -5,11 +5,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-# Vite bakes these into the bundle: they are where the *browser* reaches Reverb, not the server.
-ARG VITE_REVERB_APP_KEY
-ARG VITE_REVERB_HOST=localhost
-ARG VITE_REVERB_PORT=8080
-ARG VITE_REVERB_SCHEME=http
 RUN npm run build
 
 FROM rust:1-bookworm AS build

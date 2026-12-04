@@ -19,9 +19,17 @@ export interface Member {
     user: User;
 }
 
+export interface ReverbClient {
+    key: string | null;
+    host: string | null;
+    port: number | null;
+    scheme: string | null;
+}
+
 export interface SharedProps {
     name: string;
     auth: { user: User | null };
+    reverb: ReverbClient;
     [key: string]: unknown;
 }
 
