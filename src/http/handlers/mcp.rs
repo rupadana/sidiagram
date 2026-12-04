@@ -2,7 +2,9 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::actions;
-use crate::models::{ApiToken, Diagram, DiagramPolicy, User, Workspace, WorkspaceMember, WorkspacePolicy};
+use crate::models::{
+    ApiToken, Diagram, DiagramPolicy, User, VersionReason, Workspace, WorkspaceMember, WorkspacePolicy,
+};
 use crate::support::diagram_doc::DiagramDoc;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -75,20 +77,29 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             let diagram = authorized(user, args, true).await?;
             let dbml = string(args, "dbml")?;
 
-            write(diagram.id, move |doc| Ok(Some(doc.replace_dbml(&dbml)))).await
+            write(user, diagram.id, VersionReason::AiEdit, move |doc| {
+                Ok(Some(doc.replace_dbml(&dbml)))
+            })
+            .await
         }
         "edit_dbml" => {
             let diagram = authorized(user, args, true).await?;
             let (old, new) = (string(args, "old_text")?, string(args, "new_text")?);
 
-            write(diagram.id, move |doc| doc.edit_dbml(&old, &new).map(Some)).await
+            write(user, diagram.id, VersionReason::AiEdit, move |doc| {
+                doc.edit_dbml(&old, &new).map(Some)
+            })
+            .await
         }
         "set_table_position" => {
             let diagram = authorized(user, args, true).await?;
             let table = string(args, "table")?;
             let (x, y) = (number(args, "x")?, number(args, "y")?);
 
-            write(diagram.id, move |doc| Ok(Some(doc.set_position(&table, x, y)))).await
+            write(user, diagram.id, VersionReason::Autosave, move |doc| {
+                Ok(Some(doc.set_position(&table, x, y)))
+            })
+            .await
         }
         _ => Err(format!("Unknown tool: {tool}")),
     }
@@ -130,7 +141,10 @@ async fn create_diagram(user: &User, args: &Value) -> Result<String, String> {
     let diagram = Diagram::create_in(&workspace, user, &name).await.map_err(fail)?;
 
     if let Some(dbml) = args["dbml"].as_str() {
-        write(diagram.id, |doc| Ok(Some(doc.replace_dbml(dbml)))).await?;
+        write(user, diagram.id, VersionReason::AiEdit, |doc| {
+            Ok(Some(doc.replace_dbml(dbml)))
+        })
+        .await?;
     }
 
     Ok(json!({ "id": diagram.id, "name": diagram.name }).to_string())
@@ -152,10 +166,12 @@ async fn authorized(user: &User, args: &Value, editing: bool) -> Result<Diagram,
 }
 
 async fn write(
+    user: &User,
     diagram_id: u64,
+    reason: VersionReason,
     edit: impl FnOnce(&DiagramDoc) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<String, String> {
-    let outcome = actions::diagrams::change(diagram_id, None, |doc| match edit(doc) {
+    let outcome = actions::diagrams::change(diagram_id, user.id, reason, None, |doc| match edit(doc) {
         Ok(update) => Ok((Ok(doc.dbml()), update)),
         Err(message) => Ok((Err(message), None)),
     })

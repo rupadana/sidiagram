@@ -20,6 +20,7 @@ import {
     Cloud,
     CloudOff,
     Download,
+    History,
     Eye,
     LayoutTemplate,
     Loader2,
@@ -33,7 +34,7 @@ import DbmlEditor from '../../components/DbmlEditor';
 import TableNode from '../../components/TableNode';
 import { Avatar, Button, Field, IconButton, Input, Modal, Select } from '../../components/ui';
 import { ThemeToggle, Toast, useTheme } from '../../layouts/AppLayout';
-import { useCollab } from '../../lib/collab';
+import { request, useCollab } from '../../lib/collab';
 import type { ParseError, Position, TableData } from '../../lib/dbml';
 import { arrange, parse } from '../../lib/dbml';
 import type { Member, SharedProps } from '../../types';
@@ -63,7 +64,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
     const [error, setError] = useState<ParseError | null>(null);
     const [split, setSplit] = useState(36);
-    const [modal, setModal] = useState<'share' | 'import' | null>(null);
+    const [modal, setModal] = useState<'share' | 'import' | 'history' | null>(null);
     // Phones show one pane at a time; from md up both panes sit side by side.
     const [pane, setPane] = useState<'code' | 'diagram'>('diagram');
     const canvas = useRef<HTMLDivElement>(null);
@@ -191,6 +192,11 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                             <span className="sr-only lg:not-sr-only">Import</span>
                         </Button>
                     )}
+
+                    <Button variant="ghost" onClick={() => setModal('history')}>
+                        <History aria-hidden="true" className="size-4" />{' '}
+                        <span className="sr-only lg:not-sr-only">History</span>
+                    </Button>
 
                     <details
                         className="relative"
@@ -360,6 +366,11 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                     }}
                 />
             </Modal>
+            <Modal open={modal === 'history'} onClose={() => setModal(null)} title="Version history" wide>
+                {modal === 'history' && (
+                    <VersionHistory diagramId={diagram.id} canRestore={can.update} onRestored={() => setModal(null)} />
+                )}
+            </Modal>
             <Toast />
         </div>
     );
@@ -377,6 +388,128 @@ function SaveIndicator({ status }: { status: 'saved' | 'saving' | 'offline' }) {
             <map.icon aria-hidden="true" className="size-3.5" />{' '}
             <span className="sr-only sm:not-sr-only">{map.label}</span>
         </span>
+    );
+}
+
+interface Version {
+    id: number;
+    reason: 'autosave' | 'ai_edit' | 'restore';
+    user: string | null;
+    created_at: string;
+}
+
+const versionLabels: Record<Version['reason'], string> = {
+    autosave: 'Saved while editing',
+    ai_edit: 'Before an AI edit',
+    restore: 'Before a restore',
+};
+
+function VersionHistory({
+    diagramId,
+    canRestore,
+    onRestored,
+}: {
+    diagramId: number;
+    canRestore: boolean;
+    onRestored: () => void;
+}) {
+    const base = `/diagrams/${diagramId}/versions`;
+    const [versions, setVersions] = useState<Version[] | null>(null);
+    const [selected, setSelected] = useState<number | null>(null);
+    const [dbml, setDbml] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [restoring, setRestoring] = useState(false);
+
+    useEffect(() => {
+        request<{ versions: Version[] }>('GET', base)
+            .then(({ versions }) => {
+                setVersions(versions);
+                setSelected(versions[0]?.id ?? null);
+            })
+            .catch(() => setError('Could not load the version history. Close this dialog and try again.'));
+    }, [base]);
+
+    useEffect(() => {
+        if (selected === null) return;
+        setDbml(null);
+        request<{ dbml: string }>('GET', `${base}/${selected}`)
+            .then(({ dbml }) => setDbml(dbml))
+            .catch(() => setError('Could not load this version. Pick it again to retry.'));
+    }, [base, selected]);
+
+    const restore = async () => {
+        if (selected === null) return;
+        setRestoring(true);
+        try {
+            await request('POST', `${base}/${selected}/restore`);
+            onRestored();
+        } catch {
+            setError('The restore failed. The diagram was not changed.');
+            setRestoring(false);
+        }
+    };
+
+    if (error)
+        return (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-400">
+                {error}
+            </p>
+        );
+
+    if (versions === null) {
+        return (
+            <p className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading versions…
+            </p>
+        );
+    }
+
+    if (versions.length === 0) {
+        return (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                No earlier versions yet. A version is saved when someone edits after a few minutes without changes, and
+                before every AI edit or restore.
+            </p>
+        );
+    }
+
+    return (
+        <div className="grid gap-4 md:grid-cols-[16rem_1fr]">
+            <ul className="max-h-[60vh] space-y-1 overflow-y-auto">
+                {versions.map((version) => (
+                    <li key={version.id}>
+                        <button
+                            type="button"
+                            aria-current={version.id === selected}
+                            onClick={() => setSelected(version.id)}
+                            className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-zinc-100 aria-[current=true]:bg-teal-50 aria-[current=true]:ring-1 aria-[current=true]:ring-teal-700 dark:hover:bg-zinc-800 dark:aria-[current=true]:bg-teal-950 dark:aria-[current=true]:ring-teal-400"
+                        >
+                            <span className="block font-medium">{new Date(version.created_at).toLocaleString()}</span>
+                            <span className="block text-zinc-600 dark:text-zinc-400">
+                                {versionLabels[version.reason]}
+                                {version.user && ` · ${version.user}`}
+                            </span>
+                        </button>
+                    </li>
+                ))}
+            </ul>
+
+            <div className="flex min-w-0 flex-col gap-3">
+                <pre className="max-h-[52vh] min-h-48 overflow-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs leading-relaxed text-zinc-800 ring-1 ring-zinc-200 dark:bg-zinc-950 dark:text-zinc-200 dark:ring-zinc-800">
+                    {dbml ?? 'Loading…'}
+                </pre>
+                {canRestore && (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                            Restoring keeps the current content as a version, so you can undo it here.
+                        </p>
+                        <Button onClick={restore} disabled={dbml === null || restoring}>
+                            {restoring ? 'Restoring…' : 'Restore this version'}
+                        </Button>
+                    </div>
+                )}
+            </div>
+        </div>
     );
 }
 

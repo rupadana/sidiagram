@@ -146,7 +146,7 @@ export function useCollab(
     return { doc, awareness, members, status };
 }
 
-async function request<T = unknown>(method: string, url: string, body?: unknown): Promise<T> {
+export async function request<T = unknown>(method: string, url: string, body?: unknown): Promise<T> {
     const xsrf = document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]*)/)?.[1];
 
     const response = await fetch(url, {

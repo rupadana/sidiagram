@@ -48,11 +48,13 @@ export function Modal({
     open,
     onClose,
     title,
+    wide = false,
     children,
 }: {
     open: boolean;
     onClose: () => void;
     title: string;
+    wide?: boolean;
     children: ReactNode;
 }) {
     const ref = useRef<HTMLDialogElement>(null);
@@ -68,7 +70,7 @@ export function Modal({
         <dialog
             ref={ref}
             onClose={onClose}
-            className="m-auto w-full max-w-lg rounded-2xl bg-white p-0 text-zinc-900 shadow-2xl ring-1 ring-zinc-200 backdrop:bg-zinc-950/50 backdrop:backdrop-blur-sm dark:bg-zinc-900 dark:text-zinc-100 dark:ring-zinc-800"
+            className={`m-auto w-full ${wide ? 'max-w-4xl' : 'max-w-lg'} rounded-2xl bg-white p-0 text-zinc-900 shadow-2xl ring-1 ring-zinc-200 backdrop:bg-zinc-950/50 backdrop:backdrop-blur-sm dark:bg-zinc-900 dark:text-zinc-100 dark:ring-zinc-800`}
         >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
                 <h2 className="text-sm font-semibold">{title}</h2>

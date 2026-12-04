@@ -3,6 +3,8 @@ pub mod auth;
 pub mod dashboard;
 pub mod diagram_members;
 pub mod diagram_states;
+pub mod diagram_version_restores;
+pub mod diagram_versions;
 pub mod diagrams;
 pub mod mcp;
 pub mod workspace_members;

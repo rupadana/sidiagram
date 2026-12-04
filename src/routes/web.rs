@@ -3,7 +3,8 @@ use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    api_tokens, auth, dashboard, diagram_members, diagram_states, diagrams, workspace_members, workspaces,
+    api_tokens, auth, dashboard, diagram_members, diagram_states, diagram_version_restores, diagram_versions, diagrams,
+    workspace_members, workspaces,
 };
 
 pub fn routes(route: &mut Router) {
@@ -34,6 +35,13 @@ pub fn routes(route: &mut Router) {
 
         route.get("/diagrams/{diagram}/state", diagram_states::show);
         route.put("/diagrams/{diagram}/state", diagram_states::update);
+
+        route.get("/diagrams/{diagram}/versions", diagram_versions::index);
+        route.get("/diagrams/{diagram}/versions/{version}", diagram_versions::show);
+        route.post(
+            "/diagrams/{diagram}/versions/{version}/restore",
+            diagram_version_restores::store,
+        );
 
         route.post("/diagrams/{diagram}/members", diagram_members::store);
         route.put("/diagrams/{diagram}/members/{member}", diagram_members::update);

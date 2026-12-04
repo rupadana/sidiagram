@@ -84,6 +84,28 @@ pub struct DiagramMember {
     pub updated_at: Timestamp,
 }
 
+/// A saved copy of a diagram's content that can be restored later.
+#[model]
+pub struct DiagramVersion {
+    pub id: u64,
+    pub diagram_id: u64,
+    pub user_id: Option<u64>,
+    pub reason: VersionReason,
+    pub dbml: String,
+    pub positions: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// Why a version was saved: a pause in editing, or right before an AI edit or a restore replaced the content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionReason {
+    Autosave,
+    AiEdit,
+    Restore,
+}
+
 pub struct DiagramPolicy;
 
 #[policy]

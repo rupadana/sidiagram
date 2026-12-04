@@ -117,6 +117,32 @@ impl DiagramDoc {
         Ok(txn.encode_update_v1())
     }
 
+    /// Replaces the DBML and every table position in one transaction, returning the update to broadcast.
+    pub fn restore(&self, dbml: &str, positions: &Value) -> Vec<u8> {
+        let text = self.doc.get_or_insert_text("dbml");
+        let map = self.doc.get_or_insert_map("positions");
+        let mut txn = self.doc.transact_mut();
+
+        let len = text.len(&txn);
+        text.remove_range(&mut txn, 0, len);
+        text.insert(&mut txn, 0, dbml);
+
+        map.clear(&mut txn);
+        for (table, position) in positions.as_object().into_iter().flatten() {
+            let coordinate = |axis: &str| Any::from(position[axis].as_f64().unwrap_or_default());
+            map.insert(
+                &mut txn,
+                table.as_str(),
+                Any::from(std::collections::HashMap::from([
+                    ("x".to_string(), coordinate("x")),
+                    ("y".to_string(), coordinate("y")),
+                ])),
+            );
+        }
+
+        txn.encode_update_v1()
+    }
+
     pub fn set_position(&self, table: &str, x: f64, y: f64) -> Vec<u8> {
         let positions = self.doc.get_or_insert_map("positions");
         let mut txn = self.doc.transact_mut();
@@ -166,6 +192,22 @@ mod tests {
         assert_eq!(reloaded.positions()["a"]["x"], 10.0);
 
         assert!(reloaded.edit_dbml("missing", "x").is_err());
+    }
+
+    #[test]
+    fn restore_replaces_text_and_positions() {
+        let doc = DiagramDoc::with_dbml("Table a {}").unwrap();
+        doc.set_position("a", 1.0, 2.0);
+        let client = DiagramDoc::load(&doc.state()).unwrap();
+
+        let update = doc.restore("Table b {}", &serde_json::json!({ "b": { "x": 5, "y": 6 } }));
+        client.apply(&update).unwrap();
+
+        assert_eq!(client.dbml(), "Table b {}");
+        let positions = client.positions();
+        assert_eq!(positions.as_object().unwrap().len(), 1);
+        assert_eq!(positions["b"]["x"].as_f64(), Some(5.0));
+        assert_eq!(positions["b"]["y"].as_f64(), Some(6.0));
     }
 
     #[test]

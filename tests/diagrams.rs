@@ -1,4 +1,4 @@
-use app::models::{ApiToken, Diagram, Role, User, Workspace, WorkspaceMember};
+use app::models::{ApiToken, Diagram, DiagramVersion, Role, User, VersionReason, Workspace, WorkspaceMember};
 use app::support::diagram_doc::{self, DiagramDoc};
 use laravel::broadcast;
 use laravel::model::create;
@@ -147,6 +147,79 @@ async fn mcp_tools_respect_permissions(app: Application) -> laravel::Result<()> 
         .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .await
         .assert_json_count_at("result.tools", 6);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn versions_keep_earlier_content_and_restore_it(app: Application) -> laravel::Result<()> {
+    let (_, workspace, diagram) = setup().await?;
+    let viewer = member(&workspace, Role::Viewer).await?;
+    let editor = member(&workspace, Role::Editor).await?;
+    let outsider = User::factory().create().await?;
+    let broadcasts = broadcast::fake();
+    let state = format!("/diagrams/{}/state", diagram.id);
+    let versions = format!("/diagrams/{}/versions", diagram.id);
+    let original = DiagramDoc::load(&diagram.state)?.dbml();
+
+    app.put(&state)
+        .acting_as(&editor)
+        .json(json!({ "update": edit(&diagram, "Table users", "Table people") }))
+        .await
+        .assert_ok();
+    let diagram = Diagram::find_or_fail(diagram.id).await?;
+    app.put(&state)
+        .acting_as(&editor)
+        .json(json!({ "update": edit(&diagram, "Table posts", "Table articles") }))
+        .await
+        .assert_ok();
+
+    // Edits within a few minutes of each other share one version: the content from before the first.
+    let saved = DiagramVersion::query()
+        .filter(DiagramVersion::diagram_id.eq(diagram.id))
+        .get()
+        .await?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].dbml, original);
+
+    app.get(&versions).acting_as(&outsider).await.assert_not_found();
+    app.get(&versions)
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .assert_json_path("versions.0.reason", "autosave");
+
+    let restore = format!("{versions}/{}/restore", saved[0].id);
+    app.post(&restore).acting_as(&viewer).await.assert_forbidden();
+    app.post(&restore).acting_as(&editor).await.assert_ok();
+
+    let restored = Diagram::find_or_fail(diagram.id).await?;
+    assert_eq!(DiagramDoc::load(&restored.state)?.dbml(), original);
+    assert!(!broadcasts.broadcast_named("doc.update").is_empty());
+
+    // The content the restore replaced is kept too, so the restore can be undone.
+    let latest = DiagramVersion::query()
+        .filter(DiagramVersion::diagram_id.eq(diagram.id))
+        .order_by(DiagramVersion::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(latest.reason, VersionReason::Restore);
+    assert!(latest.dbml.contains("Table articles"));
+
+    app.travel(6.minutes());
+    app.put(&state)
+        .acting_as(&editor)
+        .json(json!({ "update": edit(&restored, "Table users", "Table members") }))
+        .await
+        .assert_ok();
+    assert_eq!(
+        DiagramVersion::query()
+            .filter(DiagramVersion::diagram_id.eq(diagram.id))
+            .count()
+            .await?,
+        3
+    );
 
     Ok(())
 }
