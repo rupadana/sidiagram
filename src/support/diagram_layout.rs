@@ -10,6 +10,9 @@ pub struct Table {
     pub height: f64,
 }
 
+/// A table's name and top-left corner.
+pub type Placement = (String, f64, f64);
+
 const GAP_X: f64 = 120.0;
 const GAP_Y: f64 = 40.0;
 
@@ -93,11 +96,7 @@ pub fn read(dbml: &str) -> (Vec<Table>, Vec<(String, String)>) {
 
 /// Lays `tables` out left to right along `refs` (each column one rank), starting at `origin`.
 /// Tables without relationships go in a grid underneath. Returns positions and the overall size.
-pub fn arrange(
-    tables: &[Table],
-    refs: &[(String, String)],
-    origin: (f64, f64),
-) -> (Vec<(String, f64, f64)>, (f64, f64)) {
+pub fn arrange(tables: &[Table], refs: &[(String, String)], origin: (f64, f64)) -> (Vec<Placement>, (f64, f64)) {
     let names: HashSet<&str> = tables.iter().map(|t| t.name.as_str()).collect();
     let edges: Vec<(&str, &str)> = refs
         .iter()
