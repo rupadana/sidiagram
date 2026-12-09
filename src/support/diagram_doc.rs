@@ -1,5 +1,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use std::collections::HashMap;
+
 use serde_json::{Map, Value};
 use yrs::types::ToJson;
 use yrs::updates::decoder::Decode;
@@ -21,7 +23,7 @@ Table posts {
 }
 "#;
 
-/// A diagram's collaborative document: `Y.Text("dbml")` plus `Y.Map("positions")`.
+/// A diagram's collaborative document: `Y.Text("dbml")`, `Y.Map("positions")` and `Y.Map("canvas")` (frames and notes).
 pub struct DiagramDoc {
     doc: Doc,
 }
@@ -59,10 +61,19 @@ impl DiagramDoc {
     }
 
     pub fn positions(&self) -> Value {
-        let positions = self.doc.get_or_insert_map("positions");
+        self.map_json("positions")
+    }
+
+    /// Frames and sticky notes by id: `{ kind, x, y, width, height, text, color }`.
+    pub fn canvas(&self) -> Value {
+        self.map_json("canvas")
+    }
+
+    fn map_json(&self, name: &str) -> Value {
+        let map = self.doc.get_or_insert_map(name);
         let txn = self.doc.transact();
 
-        let entries: Map<String, Value> = positions
+        let entries: Map<String, Value> = map
             .iter(&txn)
             .map(|(key, value)| {
                 let json = serde_json::to_value(value.to_json(&txn)).unwrap_or(Value::Null);
@@ -133,7 +144,7 @@ impl DiagramDoc {
             map.insert(
                 &mut txn,
                 table.as_str(),
-                Any::from(std::collections::HashMap::from([
+                Any::from(HashMap::from([
                     ("x".to_string(), coordinate("x")),
                     ("y".to_string(), coordinate("y")),
                 ])),
@@ -144,17 +155,50 @@ impl DiagramDoc {
     }
 
     pub fn set_position(&self, table: &str, x: f64, y: f64) -> Vec<u8> {
+        self.set_positions(&[(table.to_string(), x, y)])
+    }
+
+    pub fn set_positions(&self, moves: &[(String, f64, f64)]) -> Vec<u8> {
         let positions = self.doc.get_or_insert_map("positions");
         let mut txn = self.doc.transact_mut();
 
-        positions.insert(
-            &mut txn,
-            table,
-            Any::from(std::collections::HashMap::from([
-                ("x".to_string(), Any::from(x)),
-                ("y".to_string(), Any::from(y)),
-            ])),
-        );
+        for (table, x, y) in moves {
+            positions.insert(
+                &mut txn,
+                table.as_str(),
+                Any::from(HashMap::from([
+                    ("x".to_string(), Any::from(x.round())),
+                    ("y".to_string(), Any::from(y.round())),
+                ])),
+            );
+        }
+
+        txn.encode_update_v1()
+    }
+
+    /// Writes whole canvas items (already validated, see `canvas_item`) and removes `deleted`, in one transaction.
+    pub fn set_canvas(&self, items: &[(String, Value)], deleted: &[String]) -> Vec<u8> {
+        let canvas = self.doc.get_or_insert_map("canvas");
+        let mut txn = self.doc.transact_mut();
+
+        for (id, item) in items {
+            let fields = item
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| {
+                    let any = match value {
+                        Value::Number(n) => Any::from(n.as_f64().unwrap_or_default().round()),
+                        other => Any::from(other.as_str().unwrap_or_default().to_string()),
+                    };
+                    (key.clone(), any)
+                })
+                .collect::<HashMap<_, _>>();
+            canvas.insert(&mut txn, id.as_str(), Any::from(fields));
+        }
+        for id in deleted {
+            canvas.remove(&mut txn, id);
+        }
 
         txn.encode_update_v1()
     }
@@ -208,6 +252,25 @@ mod tests {
         assert_eq!(positions.as_object().unwrap().len(), 1);
         assert_eq!(positions["b"]["x"].as_f64(), Some(5.0));
         assert_eq!(positions["b"]["y"].as_f64(), Some(6.0));
+    }
+
+    #[test]
+    fn canvas_items_round_trip() {
+        let doc = DiagramDoc::with_dbml("Table a {}").unwrap();
+        let note = serde_json::json!({ "kind": "note", "x": 1.4, "y": 2, "width": 200, "height": 140, "text": "Hi", "color": "pink" });
+        doc.set_canvas(
+            &[
+                ("n1".into(), note),
+                ("n2".into(), serde_json::json!({ "kind": "frame" })),
+            ],
+            &[],
+        );
+        doc.set_canvas(&[], &["n2".into()]);
+
+        let canvas = DiagramDoc::load(&doc.state()).unwrap().canvas();
+        assert_eq!(canvas.as_object().unwrap().len(), 1);
+        assert_eq!(canvas["n1"]["x"].as_f64(), Some(1.0));
+        assert_eq!(canvas["n1"]["text"], "Hi");
     }
 
     #[test]

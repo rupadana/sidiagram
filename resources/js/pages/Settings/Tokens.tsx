@@ -28,7 +28,7 @@ const sections = [
         label: 'Diagrams',
         tools: {
             view: 'list_diagrams, get_diagram',
-            edit: 'create_diagram, edit_dbml, replace_dbml, set_table_position',
+            edit: 'create_diagram, edit_dbml, replace_dbml, set_table_positions, arrange_tables, add_canvas_items, update_canvas_items, delete_canvas_items',
         },
     },
     {

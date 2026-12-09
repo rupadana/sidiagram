@@ -7,6 +7,7 @@ use crate::models::{
     WorkspaceMember, WorkspacePolicy,
 };
 use crate::support::diagram_doc::DiagramDoc;
+use crate::support::diagram_layout;
 use crate::support::excalidraw;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -36,7 +37,7 @@ pub async fn handle(request: Request) -> laravel::Result<(StatusCode, Json<Value
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "sidiagram", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Diagrams are written in DBML (https://dbml.dbdiagram.io/docs). Read a diagram with get_diagram before editing it, and prefer edit_dbml for small changes. Drawings are Excalidraw scenes: read one with get_drawing, then add, update or delete elements by id; lay shapes out on a grid (e.g. 220px apart) and connect them with arrows using start_id/end_id. Edits appear live for everyone viewing the diagram or drawing.",
+            "instructions": "Diagrams are written in DBML (https://dbml.dbdiagram.io/docs). Read a diagram with get_diagram before editing it, and prefer edit_dbml for small changes. A diagram canvas also holds frames (labelled boxes that group tables) and sticky notes, outside the DBML: get_diagram lists them with each table's position and size. To tidy a diagram, create a frame per area with add_canvas_items, then arrange_tables with tables and frame_id to lay those tables out inside it (the frame grows to fit); add notes next to what they explain. Use set_table_positions for exact placement. Drawings are Excalidraw scenes: read one with get_drawing, then add, update or delete elements by id; lay shapes out on a grid (e.g. 220px apart) and connect them with arrows using start_id/end_id. Edits appear live for everyone viewing the diagram or drawing.",
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools_for(&token) })),
@@ -82,37 +83,99 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             let diagram = authorized(user, args, false).await?;
             let doc = DiagramDoc::load(&diagram.state).map_err(fail)?;
 
-            Ok(
-                json!({ "id": diagram.id, "name": diagram.name, "dbml": doc.dbml(), "positions": doc.positions() })
-                    .to_string(),
-            )
+            let positions = doc.positions();
+            let (tables, _) = diagram_layout::read(&doc.dbml());
+            let tables: Vec<Value> = tables
+                .iter()
+                .map(|t| {
+                    let at = &positions[&t.name];
+                    json!({ "name": t.name, "x": at["x"], "y": at["y"], "width": t.width, "height": t.height })
+                })
+                .collect();
+
+            Ok(json!({
+                "id": diagram.id,
+                "name": diagram.name,
+                "dbml": doc.dbml(),
+                "tables": tables,
+                "canvas": doc.canvas(),
+            })
+            .to_string())
         }
         "create_diagram" => create_diagram(user, args).await,
         "replace_dbml" => {
             let diagram = authorized(user, args, true).await?;
             let dbml = string(args, "dbml")?;
 
-            write(user, diagram.id, VersionReason::AiEdit, move |doc| {
-                Ok(Some(doc.replace_dbml(&dbml)))
-            })
-            .await
+            write_dbml(user, diagram.id, move |doc| Ok(doc.replace_dbml(&dbml))).await
         }
         "edit_dbml" => {
             let diagram = authorized(user, args, true).await?;
             let (old, new) = (string(args, "old_text")?, string(args, "new_text")?);
 
-            write(user, diagram.id, VersionReason::AiEdit, move |doc| {
-                doc.edit_dbml(&old, &new).map(Some)
+            write_dbml(user, diagram.id, move |doc| doc.edit_dbml(&old, &new)).await
+        }
+        "set_table_positions" => {
+            let diagram = authorized(user, args, true).await?;
+            let moves = list(args, "positions")?
+                .iter()
+                .map(|p| Ok((string(p, "table")?, number(p, "x")?, number(p, "y")?)))
+                .collect::<Result<Vec<_>, String>>()?;
+
+            write(user, diagram.id, move |doc| {
+                Ok((format!("Moved {} tables.", moves.len()), doc.set_positions(&moves)))
             })
             .await
         }
-        "set_table_position" => {
+        "arrange_tables" => {
             let diagram = authorized(user, args, true).await?;
-            let table = string(args, "table")?;
-            let (x, y) = (number(args, "x")?, number(args, "y")?);
+            let only: Option<Vec<String>> = args["tables"]
+                .as_array()
+                .map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect());
+            let frame_id = args["frame_id"].as_str().map(str::to_owned);
 
-            write(user, diagram.id, VersionReason::Autosave, move |doc| {
-                Ok(Some(doc.set_position(&table, x, y)))
+            write(user, diagram.id, move |doc| arrange(doc, only, frame_id)).await
+        }
+        "add_canvas_items" => {
+            let diagram = authorized(user, args, true).await?;
+            let items = list(args, "items")?
+                .iter()
+                .map(|item| Ok((excalidraw::new_id(), canvas_item(None, item)?)))
+                .collect::<Result<Vec<_>, String>>()?;
+
+            write(user, diagram.id, move |doc| {
+                let ids: Vec<&String> = items.iter().map(|(id, _)| id).collect();
+                Ok((json!({ "added": ids }).to_string(), doc.set_canvas(&items, &[])))
+            })
+            .await
+        }
+        "update_canvas_items" => {
+            let diagram = authorized(user, args, true).await?;
+            let changes = list(args, "items")?;
+
+            write(user, diagram.id, move |doc| {
+                let canvas = doc.canvas();
+                let items = changes
+                    .iter()
+                    .map(|change| {
+                        let id = string(change, "id")?;
+                        let current = canvas.get(&id).ok_or(format!("No frame or note with id {id}."))?;
+                        Ok((id, canvas_item(Some(current), change)?))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok((format!("Updated {} items.", items.len()), doc.set_canvas(&items, &[])))
+            })
+            .await
+        }
+        "delete_canvas_items" => {
+            let diagram = authorized(user, args, true).await?;
+            let ids: Vec<String> = list(args, "ids")?
+                .iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect();
+
+            write(user, diagram.id, move |doc| {
+                Ok((format!("Deleted {} items.", ids.len()), doc.set_canvas(&[], &ids)))
             })
             .await
         }
@@ -287,10 +350,7 @@ async fn create_diagram(user: &User, args: &Value) -> Result<String, String> {
     let diagram = Diagram::create_in(&workspace, user, &name).await.map_err(fail)?;
 
     if let Some(dbml) = args["dbml"].as_str() {
-        write(user, diagram.id, VersionReason::AiEdit, |doc| {
-            Ok(Some(doc.replace_dbml(dbml)))
-        })
-        .await?;
+        write_dbml(user, diagram.id, |doc| Ok(doc.replace_dbml(dbml))).await?;
     }
 
     Ok(json!({ "id": diagram.id, "name": diagram.name }).to_string())
@@ -311,20 +371,128 @@ async fn authorized(user: &User, args: &Value, editing: bool) -> Result<Diagram,
     Ok(diagram)
 }
 
+/// Runs `edit` on the latest document; it returns the reply for the AI and the update to save and broadcast.
 async fn write(
     user: &User,
     diagram_id: u64,
-    reason: VersionReason,
-    edit: impl FnOnce(&DiagramDoc) -> Result<Option<Vec<u8>>, String>,
+    edit: impl FnOnce(&DiagramDoc) -> Result<(String, Vec<u8>), String>,
 ) -> Result<String, String> {
-    let outcome = actions::diagrams::change(diagram_id, user.id, reason, None, |doc| match edit(doc) {
-        Ok(update) => Ok((Ok(doc.dbml()), update)),
-        Err(message) => Ok((Err(message), None)),
+    actions::diagrams::change(diagram_id, user.id, VersionReason::AiEdit, None, |doc| {
+        match edit(doc) {
+            Ok((reply, update)) => Ok((Ok(reply), Some(update))),
+            Err(message) => Ok((Err(message), None)),
+        }
     })
     .await
-    .map_err(fail)?;
+    .map_err(fail)?
+}
 
-    outcome.map(|dbml| format!("Saved. Current DBML:\n\n{dbml}"))
+async fn write_dbml(
+    user: &User,
+    diagram_id: u64,
+    edit: impl FnOnce(&DiagramDoc) -> Result<Vec<u8>, String>,
+) -> Result<String, String> {
+    write(user, diagram_id, |doc| {
+        let update = edit(doc)?;
+        Ok((format!("Saved. Current DBML:\n\n{}", doc.dbml()), update))
+    })
+    .await
+}
+
+/// Lays out `only` (default: every table) along their relationships, inside `frame_id` when given,
+/// growing that frame to fit. Otherwise the layout starts where the top-left table already is.
+fn arrange(doc: &DiagramDoc, only: Option<Vec<String>>, frame_id: Option<String>) -> Result<(String, Vec<u8>), String> {
+    const PADDING: f64 = 40.0;
+    let (mut tables, refs) = diagram_layout::read(&doc.dbml());
+    if let Some(only) = &only {
+        let missing: Vec<&String> = only.iter().filter(|n| !tables.iter().any(|t| &t.name == *n)).collect();
+        if !missing.is_empty() {
+            return Err(format!("No such tables: {missing:?}. Use the names get_diagram lists."));
+        }
+        tables.retain(|t| only.contains(&t.name));
+    }
+    if tables.is_empty() {
+        return Err("There are no tables to arrange.".into());
+    }
+
+    let canvas = doc.canvas();
+    let frame = frame_id
+        .as_ref()
+        .map(|id| {
+            canvas
+                .get(id)
+                .filter(|f| f["kind"] == "frame")
+                .ok_or(format!("No frame with id {id}."))
+        })
+        .transpose()?;
+
+    let positions = doc.positions();
+    let origin = match frame {
+        Some(frame) => (num(&frame["x"]) + PADDING, num(&frame["y"]) + PADDING),
+        None => tables
+            .iter()
+            .filter_map(|t| positions.get(&t.name))
+            .fold(None, |min: Option<(f64, f64)>, at| {
+                let (x, y) = (num(&at["x"]), num(&at["y"]));
+                Some(min.map_or((x, y), |(mx, my)| (mx.min(x), my.min(y))))
+            })
+            .unwrap_or((0.0, 0.0)),
+    };
+
+    let (placed, (width, height)) = diagram_layout::arrange(&tables, &refs, origin);
+    let mut update = doc.set_positions(&placed);
+    let mut reply = format!(
+        "Arranged {} tables in a {width:.0}x{height:.0} area at ({:.0}, {:.0}).",
+        placed.len(),
+        origin.0,
+        origin.1
+    );
+
+    if let (Some(id), Some(frame)) = (frame_id, frame) {
+        let mut grown = frame.clone();
+        grown["width"] = json!(num(&frame["width"]).max(width + PADDING * 2.0));
+        grown["height"] = json!(num(&frame["height"]).max(height + PADDING * 2.0));
+        let resized = doc.set_canvas(&[(id, grown)], &[]);
+        update = yrs::merge_updates_v1([update.as_slice(), resized.as_slice()]).map_err(|e| e.to_string())?;
+        reply.push_str(" The frame was grown to fit them.");
+    }
+
+    Ok((reply, update))
+}
+
+/// Validates a frame or note, filling unspecified fields from `current` (an update) or the defaults (a new item).
+fn canvas_item(current: Option<&Value>, input: &Value) -> Result<Value, String> {
+    let pick = |key: &str| {
+        input
+            .get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| current.and_then(|c| c.get(key)))
+    };
+    let kind = pick("kind").and_then(Value::as_str).unwrap_or("note");
+    let (default_width, default_height) = match kind {
+        "note" => (200.0, 140.0),
+        "frame" => (560.0, 360.0),
+        other => return Err(format!("kind must be note or frame, not {other}.")),
+    };
+    let color = pick("color").and_then(Value::as_str).unwrap_or("yellow");
+    if !["yellow", "pink", "blue", "green"].contains(&color) {
+        return Err(format!("color must be yellow, pink, blue or green, not {color}."));
+    }
+    let number = |key: &str, default: f64| pick(key).and_then(Value::as_f64).unwrap_or(default);
+
+    Ok(json!({
+        "kind": kind,
+        "x": number("x", 0.0),
+        "y": number("y", 0.0),
+        "width": number("width", default_width).max(40.0),
+        "height": number("height", default_height).max(40.0),
+        "text": pick("text").and_then(Value::as_str).unwrap_or_default(),
+        "color": color,
+    }))
+}
+
+fn num(value: &Value) -> f64 {
+    value.as_f64().unwrap_or_default()
 }
 
 fn string(args: &Value, key: &str) -> Result<String, String> {
@@ -346,7 +514,14 @@ fn fail(error: laravel::Error) -> String {
 fn scope(tool: &str) -> Option<(Section, bool)> {
     Some(match tool {
         "list_diagrams" | "get_diagram" => (Section::Diagrams, false),
-        "create_diagram" | "edit_dbml" | "replace_dbml" | "set_table_position" => (Section::Diagrams, true),
+        "create_diagram"
+        | "edit_dbml"
+        | "replace_dbml"
+        | "set_table_positions"
+        | "arrange_tables"
+        | "add_canvas_items"
+        | "update_canvas_items"
+        | "delete_canvas_items" => (Section::Diagrams, true),
         "list_drawings" | "get_drawing" => (Section::Drawings, false),
         "create_drawing" | "add_drawing_elements" | "update_drawing_elements" | "delete_drawing_elements" => {
             (Section::Drawings, true)
@@ -373,6 +548,18 @@ fn tools_for(token: &ApiToken) -> Value {
 
 fn tools() -> Value {
     let id = json!({ "type": "integer", "description": "The diagram's ID, from list_diagrams." });
+    let canvas_item = json!({
+        "type": "object",
+        "description": "kind is note (a sticky note; text is its content) or frame (a labelled box drawn behind tables; text is its title). x, y is the top-left corner; width and height default to 200x140 for notes and 560x360 for frames. color is yellow, pink, blue or green (default yellow). id is required only when updating.",
+        "properties": {
+            "id": { "type": "string" },
+            "kind": { "type": "string", "enum": ["note", "frame"] },
+            "text": { "type": "string" },
+            "color": { "type": "string", "enum": ["yellow", "pink", "blue", "green"] },
+            "x": { "type": "number" }, "y": { "type": "number" },
+            "width": { "type": "number" }, "height": { "type": "number" },
+        },
+    });
     let drawing_id = json!({ "type": "integer", "description": "The drawing's ID, from list_drawings." });
     let element = json!({
         "type": "object",
@@ -387,7 +574,7 @@ fn tools() -> Value {
         },
         {
             "name": "get_diagram",
-            "description": "Read a diagram's DBML source and table positions.",
+            "description": "Read a diagram: its DBML, every table's position and size (x, y, width, height), and its frames and sticky notes (canvas, keyed by id).",
             "inputSchema": { "type": "object", "properties": { "diagram_id": id }, "required": ["diagram_id"] },
         },
         {
@@ -422,12 +609,62 @@ fn tools() -> Value {
             },
         },
         {
-            "name": "set_table_position",
-            "description": "Move a table on the canvas. table is the table name as written in DBML (schema.table for non-public schemas).",
+            "name": "set_table_positions",
+            "description": "Move tables on the canvas: x, y is a table's top-left corner. table is the name get_diagram lists (schema.table outside the public schema).",
             "inputSchema": {
                 "type": "object",
-                "properties": { "diagram_id": id, "table": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } },
-                "required": ["diagram_id", "table", "x", "y"],
+                "properties": {
+                    "diagram_id": id,
+                    "positions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": { "table": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } },
+                            "required": ["table", "x", "y"],
+                        },
+                    },
+                },
+                "required": ["diagram_id", "positions"],
+            },
+        },
+        {
+            "name": "arrange_tables",
+            "description": "Auto-arrange tables left to right along their relationships, like the editor's Auto arrange button. Pass tables to arrange only some of them, and frame_id to place them inside that frame, which grows to fit. Without frame_id the layout starts at the arranged tables' top-left corner.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "diagram_id": id,
+                    "tables": { "type": "array", "items": { "type": "string" }, "description": "Table names; defaults to every table." },
+                    "frame_id": { "type": "string", "description": "A frame's id from get_diagram's canvas." },
+                },
+                "required": ["diagram_id"],
+            },
+        },
+        {
+            "name": "add_canvas_items",
+            "description": "Add frames or sticky notes to a diagram's canvas. Returns their ids.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "diagram_id": id, "items": { "type": "array", "items": canvas_item } },
+                "required": ["diagram_id", "items"],
+            },
+        },
+        {
+            "name": "update_canvas_items",
+            "description": "Change frames or sticky notes: give each item's id and only the fields to change (text, color, x, y, width, height).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "diagram_id": id, "items": { "type": "array", "items": canvas_item } },
+                "required": ["diagram_id", "items"],
+            },
+        },
+        {
+            "name": "delete_canvas_items",
+            "description": "Delete frames or sticky notes by id. Tables inside a frame stay where they are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "diagram_id": id, "ids": { "type": "array", "items": { "type": "string" } } },
+                "required": ["diagram_id", "ids"],
             },
         },
         {

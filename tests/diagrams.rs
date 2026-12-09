@@ -170,7 +170,82 @@ async fn mcp_tools_respect_permissions(app: Application) -> laravel::Result<()> 
         .token(&owner_token)
         .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .await
-        .assert_json_count_at("result.tools", 12);
+        .assert_json_count_at("result.tools", 16);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn ai_tidies_a_diagram_into_frames_with_notes(app: Application) -> laravel::Result<()> {
+    let (owner, _, diagram) = setup().await?;
+    let (_, token) = ApiToken::issue(&owner, "test", SectionAccess::Edit, SectionAccess::None).await?;
+    let broadcasts = broadcast::fake();
+    let call = |name: &str, arguments: serde_json::Value| {
+        let mut arguments = arguments;
+        arguments["diagram_id"] = json!(diagram.id);
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } })
+    };
+    let text = |response: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+
+    let added = app
+        .post("/mcp")
+        .token(&token)
+        .json(call(
+            "add_canvas_items",
+            json!({ "items": [
+            { "kind": "frame", "text": "Content", "x": 1000, "y": 0, "width": 100, "height": 100 },
+            { "kind": "note", "text": "Posts belong to users", "color": "blue", "x": 1000, "y": 500 },
+        ] }),
+        ))
+        .await;
+    added.assert_ok().assert_json_missing_path("result.isError");
+    let ids = text(&added.json())["added"].clone();
+    let frame = ids[0].as_str().unwrap().to_string();
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(
+            "arrange_tables",
+            json!({ "tables": ["users", "posts"], "frame_id": frame }),
+        ))
+        .await
+        .assert_json_missing_path("result.isError");
+    app.post("/mcp")
+        .token(&token)
+        .json(call(
+            "update_canvas_items",
+            json!({ "items": [{ "id": ids[1], "color": "pink" }] }),
+        ))
+        .await
+        .assert_json_missing_path("result.isError");
+    app.post("/mcp")
+        .token(&token)
+        .json(call("add_canvas_items", json!({ "items": [{ "kind": "circle" }] })))
+        .await
+        .assert_json_path("result.isError", true);
+
+    let read = app
+        .post("/mcp")
+        .token(&token)
+        .json(call("get_diagram", json!({})))
+        .await;
+    let diagram = text(&read.json());
+    let (frame_item, note) = (&diagram["canvas"][&frame], &diagram["canvas"][ids[1].as_str().unwrap()]);
+    assert_eq!(note["color"], "pink");
+    assert_eq!(note["text"], "Posts belong to users");
+
+    // Both tables now sit inside the frame, which grew to hold them.
+    for table in diagram["tables"].as_array().unwrap() {
+        let (x, y) = (table["x"].as_f64().unwrap(), table["y"].as_f64().unwrap());
+        let right = x + table["width"].as_f64().unwrap();
+        let bottom = y + table["height"].as_f64().unwrap();
+        assert!(x >= 1000.0 && y >= 0.0, "{table}");
+        assert!(right <= 1000.0 + frame_item["width"].as_f64().unwrap(), "{table}");
+        assert!(bottom <= frame_item["height"].as_f64().unwrap(), "{table}");
+    }
+    assert_eq!(broadcasts.broadcast_named("doc.update").len(), 3);
 
     Ok(())
 }

@@ -56,7 +56,9 @@ Create a token at **API tokens**, then:
 claude mcp add --transport http sidiagram http://localhost:8000/mcp --header "Authorization: Bearer <token>"
 ```
 
-Tools: `list_diagrams`, `get_diagram`, `create_diagram`, `edit_dbml`, `replace_dbml`, `set_table_position`.
+Diagram tools: `list_diagrams`, `get_diagram`, `create_diagram`, `edit_dbml`, `replace_dbml`, `set_table_positions`, `arrange_tables`, `add_canvas_items`, `update_canvas_items`, `delete_canvas_items` (frames and sticky notes).
+Drawing tools: `list_drawings`, `get_drawing`, `create_drawing`, `add_drawing_elements`, `update_drawing_elements`, `delete_drawing_elements`.
+Each token's permissions decide which of these an assistant sees.
 
 ## Checks
 

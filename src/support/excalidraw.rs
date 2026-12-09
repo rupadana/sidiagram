@@ -295,7 +295,7 @@ fn random() -> u64 {
     hasher.finish() % 2_147_483_647
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     (0..20)
         .map(|_| ALPHABET[(random() % ALPHABET.len() as u64) as usize] as char)
