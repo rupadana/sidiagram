@@ -31,7 +31,7 @@ export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInpu
 }
 
 export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
-    return <select className={`${field} ${className}`} {...props} />;
+    return <select className={`select ${field} ${className}`} {...props} />;
 }
 
 export function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {

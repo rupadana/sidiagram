@@ -2,7 +2,7 @@ use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
 
-use crate::http::handlers::dashboard;
+use crate::http::handlers::discover;
 use crate::models::{User, Workspace, WorkspacePolicy};
 
 #[laravel::input]
@@ -16,11 +16,16 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(form): Valid<WorkspaceForm>,
 ) -> laravel::Result<Redirect> {
-    Workspace::create_for(&user, &form.name).await?;
+    let workspace = Workspace::create_for(&user, &form.name).await?;
+    let mut user = user;
+    update!(user {
+        current_workspace_id: Some(workspace.id)
+    })
+    .await?;
 
     inertia::flash("toast", "Workspace created.")?;
 
-    Ok(redirect!(dashboard::show))
+    Ok(redirect!(discover::show))
 }
 
 pub async fn update(
@@ -42,5 +47,5 @@ pub async fn destroy(user: Authenticated<User>, workspace: Workspace) -> laravel
 
     inertia::flash("toast", "Workspace deleted.")?;
 
-    Ok(redirect!(dashboard::show))
+    Ok(redirect!(discover::show))
 }

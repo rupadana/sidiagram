@@ -1,9 +1,24 @@
-import { Link, router, usePage } from '@inertiajs/react';
-import { KeyRound, LayoutGrid, LogOut, Menu, Moon, Sun, X } from 'lucide-react';
+import { Form, Link, router, usePage } from '@inertiajs/react';
+import {
+    Check,
+    ChevronsUpDown,
+    Compass,
+    FolderPlus,
+    KeyRound,
+    LayoutGrid,
+    LogOut,
+    Menu,
+    Moon,
+    PenTool,
+    Sun,
+    UserRound,
+    Users,
+    X,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { Avatar, IconButton, Wordmark } from '../components/ui';
+import { Avatar, Button, Field, IconButton, Input, Modal, Wordmark } from '../components/ui';
 import type { SharedProps } from '../types';
 
 export function useTheme() {
@@ -62,8 +77,9 @@ export default function AppLayout({ children, sidebar }: { children: ReactNode; 
     useEffect(() => setOpen(false), [url]);
 
     const nav = [
-        { href: '/', label: 'Diagrams', icon: LayoutGrid },
-        { href: '/settings/tokens', label: 'API tokens', icon: KeyRound },
+        { href: '/', label: 'Discover', icon: Compass },
+        { href: '/diagrams', label: 'Diagrams', icon: LayoutGrid },
+        { href: '/drawings', label: 'Drawings', icon: PenTool },
     ];
 
     return (
@@ -90,6 +106,10 @@ export default function AppLayout({ children, sidebar }: { children: ReactNode; 
                     <Wordmark name={name} />
                 </Link>
 
+                <div className="px-3 pb-3">
+                    <WorkspaceSwitcher />
+                </div>
+
                 <nav className="flex flex-col gap-0.5 px-3">
                     {nav.map(({ href, label, icon: Icon }) => (
                         <Link
@@ -111,16 +131,8 @@ export default function AppLayout({ children, sidebar }: { children: ReactNode; 
                 <div className="mt-4 flex-1 overflow-y-auto px-3">{sidebar}</div>
 
                 {auth.user && (
-                    <div className="flex items-center gap-2 border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                        <Avatar name={auth.user.name} />
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{auth.user.name}</p>
-                            <p className="truncate text-xs text-zinc-600 dark:text-zinc-400">{auth.user.email}</p>
-                        </div>
-                        <ThemeToggle />
-                        <IconButton onClick={() => router.post('/logout')} label="Log out">
-                            <LogOut className="size-4" />
-                        </IconButton>
+                    <div className="border-t border-zinc-200 p-3 dark:border-zinc-800">
+                        <ProfileMenu user={auth.user} />
                     </div>
                 )}
             </aside>
@@ -129,6 +141,175 @@ export default function AppLayout({ children, sidebar }: { children: ReactNode; 
                 {children}
             </main>
             <Toast />
+        </div>
+    );
+}
+
+/** Closes a popover on Escape or a press outside it, and returns focus to its trigger on Escape. */
+function usePopover() {
+    const [open, setOpen] = useState(false);
+    const root = useRef<HTMLDivElement>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const url = usePage().url;
+
+    useEffect(() => setOpen(false), [url]);
+    useEffect(() => {
+        if (!open) return;
+        const press = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+        const key = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            setOpen(false);
+            trigger.current?.focus();
+        };
+        document.addEventListener('pointerdown', press);
+        document.addEventListener('keydown', key);
+        return () => {
+            document.removeEventListener('pointerdown', press);
+            document.removeEventListener('keydown', key);
+        };
+    }, [open]);
+
+    return { open, setOpen, root, trigger };
+}
+
+const menuItem =
+    'flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-100 focus-visible:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:bg-zinc-800';
+const menuPanel =
+    'absolute z-40 flex w-full min-w-56 flex-col gap-0.5 rounded-xl bg-white p-1.5 shadow-lg ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-700';
+const divider = 'my-1 h-px bg-zinc-200 dark:bg-zinc-800';
+
+function WorkspaceSwitcher() {
+    const workspaces = usePage<SharedProps>().props.switcher;
+    const { open, setOpen, root, trigger } = usePopover();
+    const [creating, setCreating] = useState(false);
+    const current = workspaces?.current;
+
+    return (
+        <div ref={root} className="relative">
+            <button
+                ref={trigger}
+                type="button"
+                onClick={() => setOpen(!open)}
+                aria-expanded={open}
+                aria-haspopup="menu"
+                className="flex w-full items-center gap-2.5 rounded-lg bg-white px-2.5 py-2 text-left ring-1 ring-zinc-300 hover:bg-zinc-50 dark:bg-zinc-800 dark:ring-zinc-700 dark:hover:bg-zinc-700/60"
+            >
+                <span
+                    aria-hidden="true"
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md bg-teal-700 text-xs font-semibold text-white"
+                >
+                    {current?.name.slice(0, 1).toUpperCase() ?? '?'}
+                </span>
+                <span className="min-w-0 flex-1">
+                    <span className="block text-xs text-zinc-600 dark:text-zinc-400">Workspace</span>
+                    <span className="block truncate text-sm font-medium">{current?.name ?? 'No workspace yet'}</span>
+                </span>
+                <ChevronsUpDown aria-hidden="true" className="size-4 shrink-0 text-zinc-500" />
+            </button>
+
+            {open && (
+                <div role="menu" className={`${menuPanel} top-full mt-1.5`}>
+                    {workspaces?.all.map((workspace) => (
+                        <button
+                            key={workspace.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={workspace.id === current?.id}
+                            onClick={() => router.put('/current-workspace', { workspace_id: workspace.id })}
+                            className={menuItem}
+                        >
+                            <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                            {workspace.id === current?.id && (
+                                <Check aria-hidden="true" className="size-4 text-teal-700 dark:text-teal-400" />
+                            )}
+                        </button>
+                    ))}
+                    <div className={divider} />
+                    {current && (
+                        <Link href={`/workspaces/${current.id}/members`} role="menuitem" className={menuItem}>
+                            <Users aria-hidden="true" className="size-4" /> Members and access
+                        </Link>
+                    )}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                            setOpen(false);
+                            setCreating(true);
+                        }}
+                        className={menuItem}
+                    >
+                        <FolderPlus aria-hidden="true" className="size-4" /> New workspace
+                    </button>
+                </div>
+            )}
+
+            <Modal open={creating} onClose={() => setCreating(false)} title="New workspace">
+                <Form
+                    action="/workspaces"
+                    method="post"
+                    onSuccess={() => setCreating(false)}
+                    className="flex flex-col gap-4"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <Field label="Name" error={errors.name}>
+                                <Input name="name" placeholder="e.g. Platform team" required autoFocus />
+                            </Field>
+                            <Button disabled={processing}>
+                                <FolderPlus className="size-4" /> Create workspace
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            </Modal>
+        </div>
+    );
+}
+
+function ProfileMenu({ user }: { user: { name: string; email: string } }) {
+    const { open, setOpen, root, trigger } = usePopover();
+    const { dark, toggle } = useTheme();
+
+    return (
+        <div ref={root} className="relative">
+            {open && (
+                <div role="menu" className={`${menuPanel} bottom-full mb-1.5`}>
+                    <Link href="/settings/profile" role="menuitem" className={menuItem}>
+                        <UserRound aria-hidden="true" className="size-4" /> Profile settings
+                    </Link>
+                    <Link href="/settings/tokens" role="menuitem" className={menuItem}>
+                        <KeyRound aria-hidden="true" className="size-4" /> API tokens
+                    </Link>
+                    <button type="button" role="menuitem" onClick={toggle} className={menuItem}>
+                        {dark ? (
+                            <Sun aria-hidden="true" className="size-4" />
+                        ) : (
+                            <Moon aria-hidden="true" className="size-4" />
+                        )}
+                        {dark ? 'Light theme' : 'Dark theme'}
+                    </button>
+                    <div className={divider} />
+                    <button type="button" role="menuitem" onClick={() => router.post('/logout')} className={menuItem}>
+                        <LogOut aria-hidden="true" className="size-4" /> Log out
+                    </button>
+                </div>
+            )}
+            <button
+                ref={trigger}
+                type="button"
+                onClick={() => setOpen(!open)}
+                aria-expanded={open}
+                aria-haspopup="menu"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+            >
+                <Avatar name={user.name} />
+                <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium">{user.name}</span>
+                    <span className="block truncate text-xs text-zinc-600 dark:text-zinc-400">{user.email}</span>
+                </span>
+                <ChevronsUpDown aria-hidden="true" className="size-4 shrink-0 text-zinc-500" />
+            </button>
         </div>
     );
 }

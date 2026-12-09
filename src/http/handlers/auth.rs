@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::ValidRequest;
 
-use crate::http::handlers::dashboard;
+use crate::http::handlers::discover;
 use crate::models::{User, Workspace};
 
 #[laravel::input]
@@ -55,7 +55,7 @@ pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
 
     rate_limit::clear(&key).await?;
 
-    Ok(Redirect::intended(dashboard::show, ()))
+    Ok(Redirect::intended(discover::show, ()))
 }
 
 pub async fn show_register() -> Page {
@@ -74,7 +74,7 @@ pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel
 
     auth.login(&user).await?;
 
-    Ok(redirect!(dashboard::show))
+    Ok(redirect!(discover::show))
 }
 
 pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {

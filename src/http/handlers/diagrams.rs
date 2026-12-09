@@ -3,14 +3,32 @@ use laravel::model::update;
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::http::handlers::dashboard;
-use crate::models::{Diagram, DiagramMember, DiagramPolicy, User, Workspace, WorkspacePolicy};
+use crate::models::{
+    Diagram, DiagramMember, DiagramPolicy, DocumentKind, DocumentVisit, Section, User, Workspace, WorkspacePolicy,
+};
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct DiagramForm {
     #[validate(required, max_length(150))]
     pub name: String,
+}
+
+/// The active workspace's diagrams. Documents shared from elsewhere live on Discover.
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    let visible = Diagram::visible_to(&user).await?;
+
+    let workspace = match Workspace::current_for(&user).await? {
+        Some((workspace, member)) => json!({
+            "id": workspace.id,
+            "name": workspace.name,
+            "role": member.role_in(Section::Diagrams),
+            "diagrams": visible.iter().filter(|d| d.workspace_id == workspace.id).collect::<Vec<_>>(),
+        }),
+        None => serde_json::Value::Null,
+    };
+
+    Ok(inertia::render("Diagrams/Index", props! { workspace }))
 }
 
 pub async fn store(
@@ -27,6 +45,7 @@ pub async fn store(
 
 pub async fn show(user: Authenticated<User>, diagram: Diagram) -> laravel::Result<Page> {
     user.authorize(DiagramPolicy::view, &diagram).await?;
+    DocumentVisit::record(&user, DocumentKind::Diagram, diagram.id, diagram.workspace_id).await?;
 
     let can = json!({
         "update": user.can(DiagramPolicy::update, &diagram).await?,
@@ -72,7 +91,7 @@ pub async fn destroy(user: Authenticated<User>, diagram: Diagram) -> laravel::Re
 
     inertia::flash("toast", "Diagram deleted.")?;
 
-    Ok(redirect!(dashboard::show))
+    Ok(redirect!(index))
 }
 
 async fn members_of(diagram: &Diagram) -> laravel::Result<Vec<serde_json::Value>> {

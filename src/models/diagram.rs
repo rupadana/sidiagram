@@ -2,7 +2,7 @@ use laravel::auth::{Access, policy};
 use laravel::model::{create, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Role, User, Workspace, WorkspaceMember, workspace::access};
+use crate::models::{Role, Section, User, Workspace, WorkspaceMember, workspace::access};
 use crate::support::diagram_doc::{DiagramDoc, SAMPLE_DBML};
 
 #[model]
@@ -13,6 +13,9 @@ pub struct Diagram {
     pub name: String,
     #[serde(skip)]
     pub state: String,
+    /// A small base64 PNG of the canvas for the diagrams list, sent by the last editor who changed it.
+    #[serde(skip)]
+    pub preview: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -41,10 +44,7 @@ impl Diagram {
 
     /// The higher of the user's workspace role and any role granted on this diagram directly.
     pub async fn role_of(&self, user: &User) -> laravel::Result<Option<Role>> {
-        let workspace_role = WorkspaceMember::query()
-            .filter(WorkspaceMember::workspace_id.eq(self.workspace_id) & WorkspaceMember::user_id.eq(user.id))
-            .value(WorkspaceMember::role)
-            .await?;
+        let workspace_role = Workspace::section_role(self.workspace_id, user, Section::Diagrams).await?;
 
         let diagram_role = DiagramMember::query()
             .filter(DiagramMember::diagram_id.eq(self.id) & DiagramMember::user_id.eq(user.id))
@@ -56,10 +56,14 @@ impl Diagram {
 
     /// Every diagram the user can open, through workspace membership or a direct share.
     pub async fn visible_to(user: &User) -> laravel::Result<Vec<Self>> {
-        let workspace_ids = WorkspaceMember::query()
+        let workspace_ids: Vec<u64> = WorkspaceMember::query()
             .filter(WorkspaceMember::user_id.eq(user.id))
-            .pluck(WorkspaceMember::workspace_id)
-            .await?;
+            .get()
+            .await?
+            .iter()
+            .filter(|m| m.role_in(Section::Diagrams).is_some())
+            .map(|m| m.workspace_id)
+            .collect();
 
         let shared_ids = DiagramMember::query()
             .filter(DiagramMember::user_id.eq(user.id))

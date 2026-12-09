@@ -1,6 +1,6 @@
 import { exporter, importer } from '@dbml/core';
 import type { ExportFormat, ImportFormat } from '@dbml/core';
-import { Form, Head, Link, router, usePage } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { useConnectionStatus } from '@laravel/echo-react';
 import {
     Background,
@@ -10,9 +10,10 @@ import {
     Panel,
     ReactFlow,
     useEdgesState,
+    getViewportForBounds,
     useNodesState,
 } from '@xyflow/react';
-import type { Edge, Node, NodeTypes, ReactFlowInstance } from '@xyflow/react';
+import type { Edge, Node, NodeTypes, ReactFlowInstance, XYPosition } from '@xyflow/react';
 import { toPng } from 'html-to-image';
 import {
     AlertTriangle,
@@ -20,25 +21,33 @@ import {
     Cloud,
     CloudOff,
     Download,
+    Frame,
     History,
     Eye,
     LayoutTemplate,
     Loader2,
     Share2,
+    StickyNote,
     Trash2,
     Upload,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { CanvasContext, FrameNode, NoteNode } from '../../components/CanvasNodes';
 import DbmlEditor from '../../components/DbmlEditor';
+import ShareForm from '../../components/ShareForm';
+import { CursorChat, Cursors } from '../../components/Presence';
 import TableNode from '../../components/TableNode';
-import { Avatar, Button, Field, IconButton, Input, Modal, Select } from '../../components/ui';
+import { Avatar, Button, Field, IconButton, Modal, Select } from '../../components/ui';
 import { ThemeToggle, Toast, useTheme } from '../../layouts/AppLayout';
-import { request, useCollab } from '../../lib/collab';
+import type { CanvasItem } from '../../lib/canvas';
+import { canvasNodes, insideFrame, sizes } from '../../lib/canvas';
+import { REMOTE, request, useCollab } from '../../lib/collab';
 import type { ParseError, Position, TableData } from '../../lib/dbml';
 import { arrange, parse } from '../../lib/dbml';
+import type { DiffLine } from '../../lib/diff';
+import { diffLines, hunks } from '../../lib/diff';
 import type { Member, SharedProps } from '../../types';
-import { roles } from '../../types';
 
 interface Props {
     diagram: { id: number; name: string };
@@ -48,7 +57,10 @@ interface Props {
     members: Member[];
 }
 
-const nodeTypes: NodeTypes = { table: TableNode };
+const nodeTypes: NodeTypes = { table: TableNode, note: NoteNode, frame: FrameNode };
+
+const keepSelection = (current: Node[], next: Node[]) =>
+    next.map((node) => ({ ...node, selected: current.find((n) => n.id === node.id)?.selected }));
 
 export default function Show({ diagram, state, workspace, can, members }: Props) {
     const { auth, reverb } = usePage<SharedProps>().props;
@@ -59,8 +71,9 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
 
     const text = useMemo(() => doc.getText('dbml'), [doc]);
     const positions = useMemo(() => doc.getMap<Position>('positions'), [doc]);
+    const canvasItems = useMemo(() => doc.getMap<CanvasItem>('canvas'), [doc]);
 
-    const [nodes, setNodes, onNodesChange] = useNodesState<Node<TableData>>([]);
+    const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
     const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
     const [error, setError] = useState<ParseError | null>(null);
     const [split, setSplit] = useState(36);
@@ -68,12 +81,57 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     // Phones show one pane at a time; from md up both panes sit side by side.
     const [pane, setPane] = useState<'code' | 'diagram'>('diagram');
     const canvas = useRef<HTMLDivElement>(null);
-    const [flow, setFlow] = useState<ReactFlowInstance<Node<TableData>>>();
+    const [flow, setFlow] = useState<ReactFlowInstance<Node>>();
+    const [editing, setEditing] = useState<string | null>(null);
+    const setActivity = (activity: string | null) => awareness.setLocalStateField('activity', activity);
+    useEffect(() => setActivity(editing ? 'Writing a note' : null), [editing]); // eslint-disable-line react-hooks/exhaustive-deps
+    // While a frame is dragged, where each node inside it started, so they move along with it.
+    const frameDrag = useRef<{ start: XYPosition; origins: Map<string, XYPosition> } | null>(null);
+    // The list's thumbnail: the whole diagram, sent a few seconds after this editor's own last change.
+    useEffect(() => {
+        if (!can.update || !flow) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const send = async () => {
+            const viewport = canvas.current?.querySelector<HTMLElement>('.react-flow__viewport');
+            const all = flow.getNodes();
+            if (!viewport || all.length === 0) return;
+            const [width, height] = [640, 400];
+            const view = getViewportForBounds(flow.getNodesBounds(all), width, height, 0.05, 1, 0.08);
+            try {
+                const url = await toPng(viewport, {
+                    backgroundColor: dark ? '#09090b' : '#ffffff',
+                    width,
+                    height,
+                    style: {
+                        width: `${width}px`,
+                        height: `${height}px`,
+                        transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+                    },
+                });
+                await request('PUT', `/diagrams/${diagram.id}/preview`, { preview: url.split(',')[1] });
+            } catch {
+                // A stale thumbnail is fine; the diagram itself is already saved.
+            }
+        };
+        const changed = (_: Uint8Array, origin: unknown) => {
+            if (origin === REMOTE) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => void send(), 3000);
+        };
+        doc.on('update', changed);
+        return () => {
+            doc.off('update', changed);
+            clearTimeout(timer);
+        };
+    }, [can.update, flow, doc, dark, diagram.id]);
     // A fresh object per click, so clicking the same table again still scrolls back to it.
     const [jump, setJump] = useState<{ line: number } | null>(null);
 
     const autoArrange = () => {
-        const layout = arrange(nodes, edges);
+        const layout = arrange(
+            nodes.filter((node) => node.type === 'table'),
+            edges,
+        );
         doc.transact(() => Object.entries(layout).forEach(([id, position]) => positions.set(id, position)));
         const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 300;
         // Positions re-render on the next frame; fit after that so the view covers the new layout.
@@ -86,20 +144,21 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
         const render = () => {
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(() => {
+                const { frames, notes } = canvasNodes(canvasItems.toJSON() as Record<string, CanvasItem>);
                 const result = parse(text.toJSON(), positions.toJSON() as Record<string, Position>);
 
                 if ('error' in result) {
+                    // Keep the last good tables on screen while the DBML is being fixed; notes still update.
                     setError(result.error);
+                    setNodes((current) =>
+                        keepSelection(current, [...frames, ...current.filter((n) => n.type === 'table'), ...notes]),
+                    );
                     return;
                 }
 
                 setError(null);
-                setNodes((current) =>
-                    result.nodes.map((node) => ({
-                        ...node,
-                        selected: current.find((n) => n.id === node.id)?.selected,
-                    })),
-                );
+                const tables = result.nodes.map((node) => ({ ...node, deletable: false }));
+                setNodes((current) => keepSelection(current, [...frames, ...tables, ...notes]));
                 setEdges(result.edges);
             });
         };
@@ -107,13 +166,52 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
         render();
         text.observe(render);
         positions.observe(render);
+        canvasItems.observe(render);
 
         return () => {
             cancelAnimationFrame(frame);
             text.unobserve(render);
             positions.unobserve(render);
+            canvasItems.unobserve(render);
         };
-    }, [text, positions, setNodes, setEdges]);
+    }, [text, positions, canvasItems, setNodes, setEdges]);
+
+    const updateItem = (id: string, patch: Partial<CanvasItem>) => {
+        const item = canvasItems.get(id);
+        if (!item) return;
+        const rounded = Object.fromEntries(
+            Object.entries(patch).map(([key, value]) => [key, typeof value === 'number' ? Math.round(value) : value]),
+        );
+        canvasItems.set(id, { ...item, ...rounded });
+    };
+
+    const addItem = (kind: CanvasItem['kind']) => {
+        const rect = canvas.current?.getBoundingClientRect();
+        if (!flow || !rect) return;
+        const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+        const { width, height } = sizes[kind];
+        const id = crypto.randomUUID();
+
+        canvasItems.set(id, {
+            kind,
+            x: Math.round(center.x - width / 2),
+            y: Math.round(center.y - height / 2),
+            width,
+            height,
+            text: '',
+            color: 'yellow',
+        });
+        setEditing(id);
+    };
+
+    const savePositions = (moved: Node[]) =>
+        doc.transact(() =>
+            moved.forEach((node) => {
+                const position = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
+                if (node.type === 'table') positions.set(node.id, position);
+                else updateItem(node.id, position);
+            }),
+        );
 
     const exportSql = (format: ExportFormat) => {
         try {
@@ -148,7 +246,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
 
             <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-zinc-200 px-2 md:gap-3 md:px-4 dark:border-zinc-800">
                 <Link
-                    href="/"
+                    href="/diagrams"
                     className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 active:bg-zinc-200 md:size-9 dark:text-zinc-400 dark:hover:bg-zinc-800"
                     aria-label="Back to diagrams"
                 >
@@ -280,7 +378,11 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                     style={{ '--split': `${split}%` } as React.CSSProperties}
                     className={`${pane === 'code' ? 'flex' : 'hidden'} w-full min-w-0 flex-col bg-zinc-50 md:flex md:w-[var(--split)] dark:bg-zinc-900`}
                 >
-                    <div className="min-h-0 flex-1">
+                    <div
+                        className="min-h-0 flex-1"
+                        onFocus={() => can.update && setActivity('Editing the DBML')}
+                        onBlur={() => setActivity(null)}
+                    >
                         <DbmlEditor text={text} awareness={awareness} readOnly={!can.update} jump={jump} />
                     </div>
                     {error && (
@@ -314,46 +416,104 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                     ref={canvas}
                     className={`${pane === 'diagram' ? 'block' : 'hidden'} relative min-w-0 flex-1 md:block`}
                 >
-                    <ReactFlow
-                        nodes={nodes}
-                        edges={edges}
-                        nodeTypes={nodeTypes}
-                        onNodesChange={onNodesChange}
-                        onEdgesChange={onEdgesChange}
-                        onNodeClick={(_, node) => node.data.line && setJump({ line: node.data.line })}
-                        onNodeDragStop={(_, node) =>
-                            can.update &&
-                            positions.set(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
-                        }
-                        nodesDraggable={can.update}
-                        nodesConnectable={false}
-                        minZoom={0.1}
-                        onInit={setFlow}
-                        fitView
-                    >
-                        <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-                        <Controls showInteractive={false} />
-                        {can.update && (
-                            <Panel position="bottom-center">
-                                <div className="flex items-center gap-1 rounded-xl bg-white p-1 shadow-md ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-700">
-                                    <Button
-                                        variant="ghost"
-                                        onClick={autoArrange}
-                                        disabled={nodes.length < 2 || error !== null}
-                                        title="Lay out tables along their relationships"
-                                    >
-                                        <LayoutTemplate aria-hidden="true" className="size-4" /> Auto arrange
-                                    </Button>
-                                </div>
-                            </Panel>
-                        )}
-                        <MiniMap pannable zoomable className="!hidden !rounded-xl !shadow-lg md:!block" />
-                    </ReactFlow>
+                    <CanvasContext.Provider value={{ editable: can.update, editing, setEditing, update: updateItem }}>
+                        <ReactFlow
+                            nodes={nodes}
+                            edges={edges}
+                            nodeTypes={nodeTypes}
+                            onNodesChange={onNodesChange}
+                            onEdgesChange={onEdgesChange}
+                            onNodeClick={(_, node) => {
+                                const { line } = node.data as Partial<TableData>;
+                                if (node.type === 'table' && line) setJump({ line });
+                            }}
+                            onNodeDragStart={(_, node) => {
+                                const { name, text: note } = node.data as { name?: string; text?: string };
+                                setActivity(`Moving ${name || note?.split('\n')[0].slice(0, 30) || node.type}`);
+                                if (node.type !== 'frame') return;
+                                const inside = insideFrame(node, nodes).filter((n) => !n.selected);
+                                frameDrag.current = {
+                                    start: node.position,
+                                    origins: new Map(inside.map((n) => [n.id, n.position])),
+                                };
+                            }}
+                            onNodeDrag={(_, node) => {
+                                const drag = frameDrag.current;
+                                if (!drag || node.type !== 'frame') return;
+                                const dx = node.position.x - drag.start.x;
+                                const dy = node.position.y - drag.start.y;
+                                setNodes((current) =>
+                                    current.map((n) => {
+                                        const origin = drag.origins.get(n.id);
+                                        return origin ? { ...n, position: { x: origin.x + dx, y: origin.y + dy } } : n;
+                                    }),
+                                );
+                            }}
+                            onNodeDragStop={(_, __, dragged) => {
+                                const contained = nodes.filter((n) => frameDrag.current?.origins.has(n.id));
+                                frameDrag.current = null;
+                                setActivity(null);
+                                if (can.update) savePositions([...dragged, ...contained]);
+                            }}
+                            onNodesDelete={(deleted) =>
+                                doc.transact(() => deleted.forEach((node) => canvasItems.delete(node.id)))
+                            }
+                            deleteKeyCode={can.update ? ['Backspace', 'Delete'] : null}
+                            nodesDraggable={can.update}
+                            nodesConnectable={false}
+                            // A selected frame would otherwise jump above the tables inside it and swallow their clicks.
+                            elevateNodesOnSelect={false}
+                            minZoom={0.1}
+                            onInit={setFlow}
+                            fitView
+                        >
+                            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+                            <Controls showInteractive={false} />
+                            <Cursors awareness={awareness} />
+                            <CursorChat awareness={awareness} surface={canvas} />
+                            {can.update && (
+                                <Panel position="bottom-center">
+                                    <div className="flex items-center gap-1 rounded-xl bg-white p-1 shadow-md ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-700">
+                                        <Button
+                                            variant="ghost"
+                                            onClick={() => addItem('note')}
+                                            title="Add a sticky note"
+                                        >
+                                            <StickyNote aria-hidden="true" className="size-4" /> Note
+                                        </Button>
+                                        <Button
+                                            variant="ghost"
+                                            onClick={() => addItem('frame')}
+                                            title="Add a frame to group part of the flow"
+                                        >
+                                            <Frame aria-hidden="true" className="size-4" /> Frame
+                                        </Button>
+                                        <span
+                                            aria-hidden="true"
+                                            className="mx-1 h-6 w-px bg-zinc-200 dark:bg-zinc-700"
+                                        />
+                                        <Button
+                                            variant="ghost"
+                                            onClick={autoArrange}
+                                            disabled={
+                                                nodes.filter((node) => node.type === 'table').length < 2 ||
+                                                error !== null
+                                            }
+                                            title="Lay out tables along their relationships"
+                                        >
+                                            <LayoutTemplate aria-hidden="true" className="size-4" /> Auto arrange
+                                        </Button>
+                                    </div>
+                                </Panel>
+                            )}
+                            <MiniMap pannable zoomable className="!hidden !rounded-xl !shadow-lg md:!block" />
+                        </ReactFlow>
+                    </CanvasContext.Provider>
                 </section>
             </div>
 
             <Modal open={modal === 'share'} onClose={() => setModal(null)} title="Share diagram">
-                <ShareForm diagramId={diagram.id} members={members} />
+                <ShareForm base={`/diagrams/${diagram.id}`} members={members} />
             </Modal>
             <Modal open={modal === 'import'} onClose={() => setModal(null)} title="Import SQL">
                 <ImportForm
@@ -368,7 +528,12 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
             </Modal>
             <Modal open={modal === 'history'} onClose={() => setModal(null)} title="Version history" wide>
                 {modal === 'history' && (
-                    <VersionHistory diagramId={diagram.id} canRestore={can.update} onRestored={() => setModal(null)} />
+                    <VersionHistory
+                        diagramId={diagram.id}
+                        current={text.toJSON()}
+                        canRestore={can.update}
+                        onRestored={() => setModal(null)}
+                    />
                 )}
             </Modal>
             <Toast />
@@ -398,50 +563,62 @@ interface Version {
     created_at: string;
 }
 
-const versionLabels: Record<Version['reason'], string> = {
-    autosave: 'Saved while editing',
-    ai_edit: 'Before an AI edit',
-    restore: 'Before a restore',
+// A version holds the content from before a change, so each entry reads as that change: who made it, when, and the diff.
+const changeLabels: Record<Version['reason'], string> = {
+    autosave: 'Edited',
+    ai_edit: 'Edited with AI',
+    restore: 'Restored an older version',
 };
 
 function VersionHistory({
     diagramId,
+    current,
     canRestore,
     onRestored,
 }: {
     diagramId: number;
+    current: string;
     canRestore: boolean;
     onRestored: () => void;
 }) {
     const base = `/diagrams/${diagramId}/versions`;
     const [versions, setVersions] = useState<Version[] | null>(null);
-    const [selected, setSelected] = useState<number | null>(null);
-    const [dbml, setDbml] = useState<string | null>(null);
+    const [selected, setSelected] = useState(0);
+    const [contents, setContents] = useState<Record<number, string>>({});
     const [error, setError] = useState<string | null>(null);
     const [restoring, setRestoring] = useState(false);
 
     useEffect(() => {
         request<{ versions: Version[] }>('GET', base)
-            .then(({ versions }) => {
-                setVersions(versions);
-                setSelected(versions[0]?.id ?? null);
-            })
+            .then(({ versions }) => setVersions(versions))
             .catch(() => setError('Could not load the version history. Close this dialog and try again.'));
     }, [base]);
 
+    // The change at `selected` turns its version into the next newer one, or into the current content.
+    const before = versions?.[selected];
+    const after = selected > 0 ? versions?.[selected - 1] : undefined;
+
     useEffect(() => {
-        if (selected === null) return;
-        setDbml(null);
-        request<{ dbml: string }>('GET', `${base}/${selected}`)
-            .then(({ dbml }) => setDbml(dbml))
-            .catch(() => setError('Could not load this version. Pick it again to retry.'));
-    }, [base, selected]);
+        for (const version of [before, after]) {
+            if (!version || version.id in contents) continue;
+            request<{ dbml: string }>('GET', `${base}/${version.id}`)
+                .then(({ dbml }) => setContents((loaded) => ({ ...loaded, [version.id]: dbml })))
+                .catch(() => setError('Could not load this change. Close this dialog and try again.'));
+        }
+    }, [base, before, after, contents]);
+
+    const beforeText = before ? contents[before.id] : undefined;
+    const afterText = after ? contents[after.id] : current;
+    const diff = useMemo(
+        () => (beforeText === undefined || afterText === undefined ? null : diffLines(beforeText, afterText)),
+        [beforeText, afterText],
+    );
 
     const restore = async () => {
-        if (selected === null) return;
+        if (!before) return;
         setRestoring(true);
         try {
-            await request('POST', `${base}/${selected}/restore`);
+            await request('POST', `${base}/${before.id}/restore`);
             onRestored();
         } catch {
             setError('The restore failed. The diagram was not changed.');
@@ -449,17 +626,18 @@ function VersionHistory({
         }
     };
 
-    if (error)
+    if (error) {
         return (
             <p role="alert" className="text-sm text-red-700 dark:text-red-400">
                 {error}
             </p>
         );
+    }
 
     if (versions === null) {
         return (
             <p className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
-                <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading versions…
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading history…
             </p>
         );
     }
@@ -467,27 +645,32 @@ function VersionHistory({
     if (versions.length === 0) {
         return (
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                No earlier versions yet. A version is saved when someone edits after a few minutes without changes, and
-                before every AI edit or restore.
+                No changes recorded yet. A change is recorded when someone edits after a few minutes without changes,
+                and on every AI edit or restore.
             </p>
         );
     }
 
+    const added = diff?.filter((line) => line.kind === 'add').length ?? 0;
+    const removed = diff?.filter((line) => line.kind === 'del').length ?? 0;
+
     return (
         <div className="grid gap-4 md:grid-cols-[16rem_1fr]">
             <ul className="max-h-[60vh] space-y-1 overflow-y-auto">
-                {versions.map((version) => (
+                {versions.map((version, index) => (
                     <li key={version.id}>
                         <button
                             type="button"
-                            aria-current={version.id === selected}
-                            onClick={() => setSelected(version.id)}
+                            aria-current={index === selected}
+                            onClick={() => setSelected(index)}
                             className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-zinc-100 aria-[current=true]:bg-teal-50 aria-[current=true]:ring-1 aria-[current=true]:ring-teal-700 dark:hover:bg-zinc-800 dark:aria-[current=true]:bg-teal-950 dark:aria-[current=true]:ring-teal-400"
                         >
-                            <span className="block font-medium">{new Date(version.created_at).toLocaleString()}</span>
+                            <span className="block font-medium">
+                                {changeLabels[version.reason]}
+                                {version.user && ` by ${version.user}`}
+                            </span>
                             <span className="block text-zinc-600 dark:text-zinc-400">
-                                {versionLabels[version.reason]}
-                                {version.user && ` · ${version.user}`}
+                                {new Date(version.created_at).toLocaleString()}
                             </span>
                         </button>
                     </li>
@@ -495,16 +678,27 @@ function VersionHistory({
             </ul>
 
             <div className="flex min-w-0 flex-col gap-3">
-                <pre className="max-h-[52vh] min-h-48 overflow-auto rounded-lg bg-zinc-50 p-3 font-mono text-xs leading-relaxed text-zinc-800 ring-1 ring-zinc-200 dark:bg-zinc-950 dark:text-zinc-200 dark:ring-zinc-800">
-                    {dbml ?? 'Loading…'}
-                </pre>
+                {diff === null ? (
+                    <p className="flex min-h-48 items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+                        <Loader2 aria-hidden="true" className="size-4 animate-spin" /> Loading changes…
+                    </p>
+                ) : (
+                    <>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                            <span className="font-medium text-emerald-800 dark:text-emerald-300">+{added}</span>{' '}
+                            <span className="font-medium text-red-800 dark:text-red-300">−{removed}</span> lines
+                            {selected === 0 ? ', up to the current diagram' : ''}
+                        </p>
+                        <DiffView lines={diff} />
+                    </>
+                )}
                 {canRestore && (
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                            Restoring keeps the current content as a version, so you can undo it here.
+                            Restoring keeps the current content in the history, so you can undo it here.
                         </p>
-                        <Button onClick={restore} disabled={dbml === null || restoring}>
-                            {restoring ? 'Restoring…' : 'Restore this version'}
+                        <Button onClick={restore} disabled={beforeText === undefined || restoring}>
+                            {restoring ? 'Restoring…' : 'Restore to before this change'}
                         </Button>
                     </div>
                 )}
@@ -513,86 +707,49 @@ function VersionHistory({
     );
 }
 
-function ShareForm({ diagramId, members }: { diagramId: number; members: Member[] }) {
-    const shareable = roles.filter((role) => role !== 'owner');
+function DiffView({ lines }: { lines: DiffLine[] }) {
+    const groups = hunks(lines);
+
+    if (groups.length === 0) {
+        return (
+            <p className="min-h-48 rounded-lg p-3 text-sm text-zinc-600 ring-1 ring-zinc-200 dark:text-zinc-400 dark:ring-zinc-800">
+                The DBML did not change; only table positions moved.
+            </p>
+        );
+    }
+
+    const style = {
+        add: 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200',
+        del: 'bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200',
+        same: 'text-zinc-600 dark:text-zinc-400',
+    };
+    const sign = { add: '+', del: '−', same: ' ' };
 
     return (
-        <div className="flex flex-col gap-5">
-            <Form
-                action={`/diagrams/${diagramId}/members`}
-                method="post"
-                resetOnSuccess
-                className="flex flex-wrap items-end gap-2 sm:flex-nowrap"
-            >
-                {({ errors, processing }) => (
-                    <>
-                        <div className="min-w-48 flex-1">
-                            <Field label="Invite by email" error={errors.email}>
-                                <Input type="email" name="email" placeholder="teammate@company.com" required />
-                            </Field>
+        <div className="max-h-[52vh] min-h-48 overflow-auto rounded-lg py-1 font-mono text-xs leading-relaxed ring-1 ring-zinc-200 dark:ring-zinc-800">
+            {groups.map((group, index) => (
+                <div key={index}>
+                    {index > 0 && (
+                        <div aria-hidden="true" className="px-3 text-zinc-500 select-none">
+                            ⋯
                         </div>
-                        <Select name="role" aria-label="Role" defaultValue="viewer" className="w-28 capitalize">
-                            {shareable.map((role) => (
-                                <option key={role} value={role}>
-                                    {role}
-                                </option>
-                            ))}
-                        </Select>
-                        <Button disabled={processing} className="py-2">
-                            Invite
-                        </Button>
-                    </>
-                )}
-            </Form>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                Workspace members already have access through their workspace role.
-            </p>
-            <ul className="flex flex-col gap-2">
-                {members.map((member) => (
-                    <li key={member.id} className="flex items-center gap-3">
-                        <Avatar name={member.user.name} />
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">{member.user.name}</p>
-                            <p className="truncate text-xs text-zinc-600 dark:text-zinc-400">{member.user.email}</p>
+                    )}
+                    {group.map((line, i) => (
+                        <div key={i} className={`flex whitespace-pre ${style[line.kind]}`}>
+                            <span className="w-10 shrink-0 pr-2 text-right opacity-70 select-none">{line.line}</span>
+                            <span
+                                aria-label={
+                                    line.kind === 'same' ? undefined : line.kind === 'add' ? 'added' : 'removed'
+                                }
+                                className="w-4 shrink-0 select-none"
+                            >
+                                {sign[line.kind]}
+                            </span>
+                            <span className="pr-3">{line.text || ' '}</span>
                         </div>
-                        {member.role === 'owner' ? (
-                            <span className="text-xs text-zinc-600 dark:text-zinc-400">Owner</span>
-                        ) : (
-                            <>
-                                <Select
-                                    value={member.role}
-                                    onChange={(e) =>
-                                        router.put(
-                                            `/diagrams/${diagramId}/members/${member.id}`,
-                                            { role: e.target.value },
-                                            { preserveState: true },
-                                        )
-                                    }
-                                    aria-label={`Role for ${member.user.name}`}
-                                    className="w-28 capitalize"
-                                >
-                                    {shareable.map((role) => (
-                                        <option key={role} value={role}>
-                                            {role}
-                                        </option>
-                                    ))}
-                                </Select>
-                                <IconButton
-                                    onClick={() =>
-                                        router.delete(`/diagrams/${diagramId}/members/${member.id}`, {
-                                            preserveState: true,
-                                        })
-                                    }
-                                    label={`Remove ${member.user.name}`}
-                                    className="hover:text-red-700 dark:hover:text-red-400"
-                                >
-                                    <Trash2 className="size-4" />
-                                </IconButton>
-                            </>
-                        )}
-                    </li>
-                ))}
-            </ul>
+                    ))}
+                </div>
+            ))}
         </div>
     );
 }

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::models::{Role, User, Workspace, WorkspaceMember, WorkspacePolicy};
+use crate::models::{Role, SectionAccess, User, Workspace, WorkspaceMember, WorkspacePolicy};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -13,12 +13,16 @@ pub struct NewMember {
     #[validate(required, email, exists(User::email))]
     pub email: String,
     pub role: Role,
+    pub diagrams_access: SectionAccess,
+    pub drawings_access: SectionAccess,
 }
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct MemberRole {
+pub struct MemberAccess {
     pub role: Role,
+    pub diagrams_access: SectionAccess,
+    pub drawings_access: SectionAccess,
 }
 
 pub async fn index(user: Authenticated<User>, workspace: Workspace) -> laravel::Result<Page> {
@@ -35,7 +39,13 @@ pub async fn index(user: Authenticated<User>, workspace: Workspace) -> laravel::
         .iter()
         .filter_map(|member| {
             let person = users.iter().find(|u| u.id == member.user_id)?;
-            Some(json!({ "id": member.id, "role": member.role, "user": person }))
+            Some(json!({
+                "id": member.id,
+                "role": member.role,
+                "diagrams_access": member.diagrams_access,
+                "drawings_access": member.drawings_access,
+                "user": person,
+            }))
         })
         .collect();
 
@@ -66,6 +76,8 @@ pub async fn store(
         workspace_id: workspace.id,
         user_id: invitee.id,
         role: form.role,
+        diagrams_access: form.diagrams_access,
+        drawings_access: form.drawings_access,
     })
     .await?;
 
@@ -78,7 +90,7 @@ pub async fn update(
     user: Authenticated<User>,
     workspace: Workspace,
     Params((_, member_id)): Params<(u64, u64)>,
-    Valid(form): Valid<MemberRole>,
+    Valid(form): Valid<MemberAccess>,
 ) -> laravel::Result<Redirect> {
     user.authorize(WorkspacePolicy::manage_members, &workspace).await?;
     guard_owner_role(&user, &workspace, form.role).await?;
@@ -86,7 +98,12 @@ pub async fn update(
     let mut member = find_member(&workspace, member_id).await?;
     guard_owner_role(&user, &workspace, member.role).await?;
 
-    update!(member { role: form.role }).await?;
+    update!(member {
+        role: form.role,
+        diagrams_access: form.diagrams_access,
+        drawings_access: form.drawings_access,
+    })
+    .await?;
 
     Ok(Redirect::back())
 }

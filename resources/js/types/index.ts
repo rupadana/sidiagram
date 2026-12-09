@@ -13,10 +13,19 @@ export interface DiagramSummary {
     updated_at: string;
 }
 
+export type DrawingSummary = DiagramSummary;
+
+export type SectionAccess = 'none' | 'view' | 'edit';
+
 export interface Member {
     id: number;
     role: Role;
     user: User;
+}
+
+export interface WorkspaceMember extends Member {
+    diagrams_access: SectionAccess;
+    drawings_access: SectionAccess;
 }
 
 export interface ReverbClient {
@@ -26,9 +35,15 @@ export interface ReverbClient {
     scheme: string | null;
 }
 
+export interface WorkspaceRef {
+    id: number;
+    name: string;
+}
+
 export interface SharedProps {
     name: string;
     auth: { user: User | null };
+    switcher: { all: WorkspaceRef[]; current: (WorkspaceRef & { role: Role }) | null } | null;
     reverb: ReverbClient;
     [key: string]: unknown;
 }

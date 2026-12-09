@@ -14,7 +14,7 @@ export interface Collaborator {
 
 export type SaveStatus = 'saved' | 'saving' | 'offline';
 
-const REMOTE = 'remote';
+export const REMOTE = 'remote';
 const FLUSH_DELAY = 150;
 
 /**
@@ -177,7 +177,7 @@ function fromBase64(value: string) {
 }
 
 // Read at runtime from the server so one image works on any domain; Echo connects lazily on first use.
-function connect(reverb: ReverbClient) {
+export function connect(reverb: ReverbClient) {
     if (echoIsConfigured()) return;
 
     const scheme = reverb.scheme ?? location.protocol.replace(':', '');

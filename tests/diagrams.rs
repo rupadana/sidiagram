@@ -1,4 +1,6 @@
-use app::models::{ApiToken, Diagram, DiagramVersion, Role, User, VersionReason, Workspace, WorkspaceMember};
+use app::models::{
+    ApiToken, Diagram, DiagramVersion, Role, SectionAccess, User, VersionReason, Workspace, WorkspaceMember,
+};
 use app::support::diagram_doc::{self, DiagramDoc};
 use laravel::broadcast;
 use laravel::model::create;
@@ -14,10 +16,17 @@ async fn setup() -> laravel::Result<(User, Workspace, Diagram)> {
 
 async fn member(workspace: &Workspace, role: Role) -> laravel::Result<User> {
     let user = User::factory().create().await?;
+    let access = if role == Role::Viewer {
+        SectionAccess::View
+    } else {
+        SectionAccess::Edit
+    };
     create!(WorkspaceMember {
         workspace_id: workspace.id,
         user_id: user.id,
-        role
+        role,
+        diagrams_access: access,
+        drawings_access: access,
     })
     .await?;
 
@@ -88,19 +97,34 @@ async fn only_admins_manage_members_and_only_owners_grant_owner(app: Application
 
     app.post(&url)
         .acting_as(&editor)
-        .form([("email", invitee.email.as_str()), ("role", "viewer")])
+        .form([
+            ("email", invitee.email.as_str()),
+            ("role", "viewer"),
+            ("diagrams_access", "view"),
+            ("drawings_access", "view"),
+        ])
         .await
         .assert_forbidden();
 
     app.post(&url)
         .acting_as(&admin)
-        .form([("email", invitee.email.as_str()), ("role", "owner")])
+        .form([
+            ("email", invitee.email.as_str()),
+            ("role", "owner"),
+            ("diagrams_access", "view"),
+            ("drawings_access", "view"),
+        ])
         .await
         .assert_forbidden();
 
     app.post(&url)
         .acting_as(&admin)
-        .form([("email", invitee.email.as_str()), ("role", "viewer")])
+        .form([
+            ("email", invitee.email.as_str()),
+            ("role", "viewer"),
+            ("diagrams_access", "view"),
+            ("drawings_access", "view"),
+        ])
         .await
         .assert_redirect();
 
@@ -113,8 +137,8 @@ async fn only_admins_manage_members_and_only_owners_grant_owner(app: Application
 async fn mcp_tools_respect_permissions(app: Application) -> laravel::Result<()> {
     let (owner, workspace, diagram) = setup().await?;
     let viewer = member(&workspace, Role::Viewer).await?;
-    let (_, owner_token) = ApiToken::issue(&owner, "test").await?;
-    let (_, viewer_token) = ApiToken::issue(&viewer, "test").await?;
+    let (_, owner_token) = ApiToken::issue(&owner, "test", SectionAccess::Edit, SectionAccess::Edit).await?;
+    let (_, viewer_token) = ApiToken::issue(&viewer, "test", SectionAccess::Edit, SectionAccess::Edit).await?;
     let _broadcasts = broadcast::fake();
 
     let call = |name: &str, arguments: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
@@ -146,7 +170,7 @@ async fn mcp_tools_respect_permissions(app: Application) -> laravel::Result<()> 
         .token(&owner_token)
         .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
         .await
-        .assert_json_count_at("result.tools", 6);
+        .assert_json_count_at("result.tools", 12);
 
     Ok(())
 }
@@ -220,6 +244,150 @@ async fn versions_keep_earlier_content_and_restore_it(app: Application) -> larav
             .await?,
         3
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn section_access_hides_or_limits_each_section(app: Application) -> laravel::Result<()> {
+    let (_, workspace, diagram) = setup().await?;
+    let drawing = app::models::Drawing::create_in(&workspace, &User::factory().create().await?, "Flow").await?;
+    let user = User::factory().create().await?;
+    create!(WorkspaceMember {
+        workspace_id: workspace.id,
+        user_id: user.id,
+        role: Role::Editor,
+        diagrams_access: SectionAccess::View,
+        drawings_access: SectionAccess::None,
+    })
+    .await?;
+
+    app.get(format!("/diagrams/{}", diagram.id))
+        .acting_as(&user)
+        .await
+        .assert_ok();
+    app.post(format!("/workspaces/{}/diagrams", workspace.id))
+        .acting_as(&user)
+        .form([("name", "New")])
+        .await
+        .assert_forbidden();
+
+    app.get(format!("/drawings/{}", drawing.id))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.post(format!("/workspaces/{}/drawings", workspace.id))
+        .acting_as(&user)
+        .form([("name", "New")])
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn admins_change_a_members_section_access(app: Application) -> laravel::Result<()> {
+    let (owner, workspace, _) = setup().await?;
+    let user = member(&workspace, Role::Editor).await?;
+    let id = WorkspaceMember::query()
+        .filter(WorkspaceMember::user_id.eq(user.id))
+        .value(WorkspaceMember::id)
+        .await?
+        .unwrap();
+
+    app.put(format!("/workspaces/{}/members/{id}", workspace.id))
+        .acting_as(&owner)
+        .json(serde_json::json!({ "role": "editor", "diagrams_access": "none", "drawings_access": "edit" }))
+        .await
+        .assert_redirect();
+
+    let member = WorkspaceMember::find(id).await?.unwrap();
+    assert_eq!(member.diagrams_access, SectionAccess::None);
+    assert!(Diagram::visible_to(&user).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn discover_lists_recently_opened_documents_in_the_active_workspace(app: Application) -> laravel::Result<()> {
+    let (owner, workspace, diagram) = setup().await?;
+    let other = Workspace::create_for(&owner, "Other").await?;
+    let elsewhere = Diagram::create_in(&other, &owner, "Elsewhere").await?;
+
+    app.get(format!("/diagrams/{}", diagram.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+    app.get(format!("/diagrams/{}", elsewhere.id))
+        .acting_as(&owner)
+        .await
+        .assert_ok();
+
+    // Opening a document makes its workspace the active one.
+    let owner = User::find(owner.id).await?.unwrap();
+    assert_eq!(owner.current_workspace_id, Some(other.id));
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .component("Discover")
+        .has_count("recent", 1)
+        .equals("recent.0.name", "Elsewhere");
+
+    app.put("/current-workspace")
+        .acting_as(&owner)
+        .json(serde_json::json!({ "workspace_id": workspace.id }))
+        .await
+        .assert_redirect();
+    let owner = User::find(owner.id).await?.unwrap();
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .component("Discover")
+        .has_count("recent", 1)
+        .equals("recent.0.name", "Schema");
+
+    // Someone outside a workspace can't switch to it.
+    let stranger = User::factory().create().await?;
+    app.put("/current-workspace")
+        .acting_as(&stranger)
+        .json(serde_json::json!({ "workspace_id": workspace.id }))
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn editors_keep_a_png_preview_for_the_list(app: Application) -> laravel::Result<()> {
+    let (owner, workspace, diagram) = setup().await?;
+    let viewer = member(&workspace, Role::Viewer).await?;
+    let outsider = User::factory().create().await?;
+    let url = format!("/diagrams/{}/preview", diagram.id);
+    // The 8-byte PNG signature plus one byte, base64-encoded.
+    let png = serde_json::json!({ "preview": "iVBORw0KGgoA" });
+
+    app.get(&url).acting_as(&owner).await.assert_not_found();
+
+    app.put(&url)
+        .acting_as(&owner)
+        .json(serde_json::json!({ "preview": "PHN2Zz48L3N2Zz4=" }))
+        .await
+        .assert_status(422);
+    app.put(&url)
+        .acting_as(&viewer)
+        .json(png.clone())
+        .await
+        .assert_forbidden();
+    app.put(&url).acting_as(&owner).json(png).await.assert_ok();
+
+    app.get(&url)
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+    app.get(&url).acting_as(&outsider).await.assert_not_found();
 
     Ok(())
 }

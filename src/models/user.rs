@@ -14,6 +14,7 @@ pub struct User {
     pub password: PasswordHash,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
+    pub current_workspace_id: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

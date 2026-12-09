@@ -19,6 +19,7 @@
         "@codemirror/view": "^6.44.2",
         "@dagrejs/dagre": "^3.1.4",
         "@dbml/core": "^13.1.0",
+        "@excalidraw/excalidraw": "^0.18.1",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
         "@laravel/echo-react": "^2.6.3",
