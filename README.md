@@ -64,9 +64,26 @@ claude mcp add --transport http sidiagram http://localhost:8000/mcp --header "Au
 
 Diagrams are either **Default** (DBML tables on a canvas) or **Mermaid** (any Mermaid diagram, drawn from its source); pick one when creating a diagram, or pass `kind` to `create_diagram`.
 
-Diagram tools: `list_diagrams`, `get_diagram`, `create_diagram`, `edit_dbml`, `replace_dbml`, `set_table_positions`, `arrange_tables`, `add_canvas_items`, `update_canvas_items`, `delete_canvas_items` (frames and sticky notes).
-Drawing tools: `list_drawings`, `get_drawing`, `create_drawing`, `add_drawing_elements`, `update_drawing_elements`, `delete_drawing_elements`.
-Each token's permissions decide which of these an assistant sees.
+| Tool | What it does | Permission |
+| --- | --- | --- |
+| `list_diagrams` | Lists your workspaces and their diagrams | Diagrams: view |
+| `get_diagram` | Returns a diagram's DBML or Mermaid source, table positions, frames and notes | Diagrams: view |
+| `create_diagram` | Creates a DBML or Mermaid diagram (`kind`) in a workspace | Diagrams: edit |
+| `edit_dbml` | Replaces one exact piece of the source | Diagrams: edit |
+| `replace_dbml` | Replaces the whole source | Diagrams: edit |
+| `set_table_positions` | Moves tables on the canvas | Diagrams: edit |
+| `arrange_tables` | Lays all tables out automatically, inside their frames | Diagrams: edit |
+| `add_canvas_items` | Adds frames and sticky notes | Diagrams: edit |
+| `update_canvas_items` | Moves, resizes or retitles frames and notes | Diagrams: edit |
+| `delete_canvas_items` | Removes frames and notes | Diagrams: edit |
+| `list_drawings` | Lists your workspaces and their drawings | Drawings: view |
+| `get_drawing` | Returns a drawing's elements | Drawings: view |
+| `create_drawing` | Creates an empty drawing | Drawings: edit |
+| `add_drawing_elements` | Adds shapes, text and arrows; arrows connect shapes with `start_id`/`end_id` | Drawings: edit |
+| `update_drawing_elements` | Changes elements by id | Drawings: edit |
+| `delete_drawing_elements` | Removes elements by id | Drawings: edit |
+
+Each token's permissions decide which of these tools an assistant sees. Edit access includes view.
 
 ## Checks
 
