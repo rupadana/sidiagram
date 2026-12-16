@@ -1,10 +1,20 @@
+import { Background, BackgroundVariant, Controls, ReactFlow } from '@xyflow/react';
+import type { Node, NodeProps, ReactFlowInstance } from '@xyflow/react';
 import { toPng } from 'html-to-image';
-import { Minus, Plus, Scan } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type * as Y from 'yjs';
 
 import type { ParseError } from '../lib/dbml';
-import { IconButton } from './ui';
+
+type DrawingNode = Node<{ host: React.RefObject<HTMLDivElement | null> }, 'drawing'>;
+
+function Drawing({ data }: NodeProps<DrawingNode>) {
+    return (
+        <div ref={data.host} className="[&_svg]:h-auto [&_svg]:max-w-none" role="img" aria-label="Mermaid diagram" />
+    );
+}
+
+const nodeTypes = { drawing: Drawing };
 
 let renders = 0;
 
@@ -20,7 +30,18 @@ export default function MermaidView({
     host: React.RefObject<HTMLDivElement | null>;
     onError: (error: ParseError | null) => void;
 }) {
-    const [zoom, setZoom] = useState(1);
+    const [flow, setFlow] = useState<ReactFlowInstance<DrawingNode> | null>(null);
+    const fitted = useRef(false);
+    const [nodes] = useState<DrawingNode[]>(() => [
+        {
+            id: 'drawing',
+            type: 'drawing',
+            position: { x: 0, y: 0 },
+            data: { host },
+            draggable: false,
+            selectable: false,
+        },
+    ]);
     const report = useRef(onError);
     report.current = onError;
 
@@ -45,6 +66,11 @@ export default function MermaidView({
                 if (cancelled || !host.current) return;
                 host.current.innerHTML = svg;
                 report.current(null);
+                if (!fitted.current && flow) {
+                    fitted.current = true;
+                    // Wait for React Flow to measure the new drawing before fitting it.
+                    requestAnimationFrame(() => requestAnimationFrame(() => void flow.fitView()));
+                }
             } catch (error) {
                 // A failed render can leave its scratch element behind in the body.
                 document.getElementById(`d${id}`)?.remove();
@@ -70,33 +96,20 @@ export default function MermaidView({
             clearTimeout(timer);
             source.unobserve(changed);
         };
-    }, [source, dark, host]);
-
-    const step = (by: number) => setZoom((value) => Math.min(4, Math.max(0.25, Math.round((value + by) * 100) / 100)));
+    }, [source, dark, host, flow]);
 
     return (
-        <div className="relative h-full">
-            <div className="h-full overflow-auto p-6">
-                <div
-                    ref={host}
-                    style={{ zoom }}
-                    className="mx-auto w-fit [&_svg]:h-auto [&_svg]:max-w-none"
-                    role="img"
-                    aria-label="Mermaid diagram"
-                />
-            </div>
-            <div className="absolute bottom-4 left-4 flex flex-col rounded-lg bg-white shadow-md ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-800">
-                <IconButton label="Zoom in" onClick={() => step(0.25)}>
-                    <Plus className="size-4" />
-                </IconButton>
-                <IconButton label="Zoom out" onClick={() => step(-0.25)}>
-                    <Minus className="size-4" />
-                </IconButton>
-                <IconButton label="Reset zoom" onClick={() => setZoom(1)}>
-                    <Scan className="size-4" />
-                </IconButton>
-            </div>
-        </div>
+        <ReactFlow
+            nodes={nodes}
+            nodeTypes={nodeTypes}
+            nodesConnectable={false}
+            minZoom={0.1}
+            maxZoom={4}
+            onInit={setFlow}
+        >
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+            <Controls showInteractive={false} />
+        </ReactFlow>
     );
 }
 

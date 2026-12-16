@@ -1,6 +1,12 @@
 # SiDiagram
 
-Collaborative database diagrams in DBML, built on [Laravel for Rust](https://github.com/laravel/rust).
+Collaborative database diagrams in DBML, Mermaid diagrams and sketches, built on [Laravel for Rust](https://github.com/laravel/rust).
+
+![A DBML schema next to its tables, grouped into frames with notes](docs/screenshots/dbml.png)
+
+| Mermaid diagrams | Drawings | Your diagrams |
+| --- | --- | --- |
+| ![A Mermaid sequence diagram next to its source](docs/screenshots/mermaid.png) | ![A hand-drawn release flowchart](docs/screenshots/drawing.png) | ![The diagrams grid with live previews](docs/screenshots/diagrams.png) |
 
 - **Realtime collaboration**: Yjs documents merged server-side with `yrs`, relayed over Reverb presence channels (live cursors, avatars).
 - **MCP server** at `POST /mcp` so AI assistants can read and edit diagrams with your permissions.

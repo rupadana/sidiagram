@@ -209,7 +209,7 @@ fn text(id: &str, content: &str, x: f64, y: f64, container: Option<&str>) -> Val
 
 /// An arrow or line, either between two elements (`start_id`, `end_id`) or from `x,y` by `width,height`.
 fn line(id: &str, kind: &str, spec: &Value, elements: &mut [Value]) -> Result<Value, String> {
-    let find = |key: &str| -> Result<Option<(f64, f64)>, String> {
+    let find = |key: &str| -> Result<Option<&Value>, String> {
         let Some(target) = spec[key].as_str() else {
             return Ok(None);
         };
@@ -217,9 +217,13 @@ fn line(id: &str, kind: &str, spec: &Value, elements: &mut [Value]) -> Result<Va
             .iter()
             .find(|e| e["id"] == target && e["isDeleted"] != true)
             .ok_or_else(|| format!("No element with id {target} to connect."))?;
-        Ok(Some(center(element)))
+        Ok(Some(element))
     };
-    let (start, end) = (find("start_id")?, find("end_id")?);
+    let (from, to) = (find("start_id")?, find("end_id")?);
+    let (start, end) = match (from, to) {
+        (Some(a), Some(b)) => (Some(edge(a, center(b))), Some(edge(b, center(a)))),
+        _ => (from.map(center), to.map(center)),
+    };
 
     let (x, y) = start.unwrap_or((num(spec, "x", 0.0), num(spec, "y", 0.0)));
     let (dx, dy) = match end {
@@ -269,6 +273,19 @@ fn touch(element: &mut Value) {
     element["version"] = json!(element["version"].as_u64().unwrap_or(0) + 1);
     element["versionNonce"] = json!(random());
     element["updated"] = json!(now());
+}
+
+/// Where the line from this element's center toward `target` leaves its bounding box, plus the binding gap.
+fn edge(element: &Value, target: (f64, f64)) -> (f64, f64) {
+    let (cx, cy) = center(element);
+    let (dx, dy) = (target.0 - cx, target.1 - cy);
+    let length = dx.hypot(dy);
+    if length == 0.0 {
+        return (cx, cy);
+    }
+    let (hw, hh) = (num(element, "width", 0.0) / 2.0, num(element, "height", 0.0) / 2.0);
+    let t = (hw / dx.abs()).min(hh / dy.abs()) + 8.0 / length;
+    (cx + dx * t, cy + dy * t)
 }
 
 fn center(element: &Value) -> (f64, f64) {
@@ -329,6 +346,15 @@ mod tests {
         assert_eq!(scene.len(), 4);
         assert_eq!(scene[1]["containerId"], "a");
         assert_eq!(scene[3]["endBinding"]["elementId"], "b");
+        let (sx, ex) = (
+            num(&scene[3], "x", 0.0),
+            num(&scene[3], "x", 0.0) + scene[3]["points"][1][0].as_f64().unwrap(),
+        );
+        assert!(
+            sx > num(&scene[0], "x", 0.0) + num(&scene[0], "width", 0.0),
+            "arrow starts outside its shape"
+        );
+        assert!(ex < num(&scene[2], "x", 0.0), "arrow ends before the next shape");
         assert_eq!(scene[0]["boundElements"].as_array().unwrap().len(), 2);
 
         let label = scene[1]["id"].as_str().unwrap().to_owned();
