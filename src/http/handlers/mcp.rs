@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 use crate::actions;
 use crate::models::{
-    ApiToken, Diagram, DiagramPolicy, Drawing, DrawingMember, DrawingPolicy, Section, User, VersionReason, Workspace,
-    WorkspaceMember, WorkspacePolicy,
+    ApiToken, Diagram, DiagramKind, DiagramPolicy, Drawing, DrawingMember, DrawingPolicy, Section, User, VersionReason,
+    Workspace, WorkspaceMember, WorkspacePolicy,
 };
 use crate::support::diagram_doc::DiagramDoc;
 use crate::support::diagram_layout;
@@ -37,7 +37,7 @@ pub async fn handle(request: Request) -> laravel::Result<(StatusCode, Json<Value
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "sidiagram", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Diagrams are written in DBML (https://dbml.dbdiagram.io/docs). Read a diagram with get_diagram before editing it, and prefer edit_dbml for small changes. A diagram canvas also holds frames (labelled boxes that group tables) and sticky notes, outside the DBML: get_diagram lists them with each table's position and size. To tidy a diagram, create a frame per area with add_canvas_items, then arrange_tables with tables and frame_id to lay those tables out inside it (the frame grows to fit); add notes next to what they explain. Use set_table_positions for exact placement. Drawings are Excalidraw scenes: read one with get_drawing, then add, update or delete elements by id; lay shapes out on a grid (e.g. 220px apart) and connect them with arrows using start_id/end_id. Edits appear live for everyone viewing the diagram or drawing.",
+            "instructions": "Diagrams are written in DBML (https://dbml.dbdiagram.io/docs) or, when their kind is mermaid, in Mermaid (https://mermaid.js.org); list_diagrams shows each kind, and edit_dbml/replace_dbml edit either. Read a diagram with get_diagram before editing it, and prefer edit_dbml for small changes. A DBML diagram's canvas also holds frames (labelled boxes that group tables) and sticky notes, outside the DBML: get_diagram lists them with each table's position and size. To tidy a diagram, create a frame per area with add_canvas_items, then arrange_tables with tables and frame_id to lay those tables out inside it (the frame grows to fit); add notes next to what they explain. Use set_table_positions for exact placement. Drawings are Excalidraw scenes: read one with get_drawing, then add, update or delete elements by id; lay shapes out on a grid (e.g. 220px apart) and connect them with arrows using start_id/end_id. Edits appear live for everyone viewing the diagram or drawing.",
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools_for(&token) })),
@@ -83,6 +83,12 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             let diagram = authorized(user, args, false).await?;
             let doc = DiagramDoc::load(&diagram.state).map_err(fail)?;
 
+            if diagram.kind == DiagramKind::Mermaid {
+                return Ok(
+                    json!({ "id": diagram.id, "name": diagram.name, "kind": diagram.kind, "source": doc.dbml() })
+                        .to_string(),
+                );
+            }
             let positions = doc.positions();
             let (tables, _) = diagram_layout::read(&doc.dbml());
             let tables: Vec<Value> = tables
@@ -96,6 +102,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             Ok(json!({
                 "id": diagram.id,
                 "name": diagram.name,
+                "kind": diagram.kind,
                 "dbml": doc.dbml(),
                 "tables": tables,
                 "canvas": doc.canvas(),
@@ -116,7 +123,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             write_dbml(user, diagram.id, move |doc| doc.edit_dbml(&old, &new)).await
         }
         "set_table_positions" => {
-            let diagram = authorized(user, args, true).await?;
+            let diagram = canvas_diagram(user, args).await?;
             let moves = list(args, "positions")?
                 .iter()
                 .map(|p| Ok((string(p, "table")?, number(p, "x")?, number(p, "y")?)))
@@ -128,7 +135,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             .await
         }
         "arrange_tables" => {
-            let diagram = authorized(user, args, true).await?;
+            let diagram = canvas_diagram(user, args).await?;
             let only: Option<Vec<String>> = args["tables"]
                 .as_array()
                 .map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect());
@@ -137,7 +144,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             write(user, diagram.id, move |doc| arrange(doc, only, frame_id)).await
         }
         "add_canvas_items" => {
-            let diagram = authorized(user, args, true).await?;
+            let diagram = canvas_diagram(user, args).await?;
             let items = list(args, "items")?
                 .iter()
                 .map(|item| Ok((excalidraw::new_id(), canvas_item(None, item)?)))
@@ -150,7 +157,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             .await
         }
         "update_canvas_items" => {
-            let diagram = authorized(user, args, true).await?;
+            let diagram = canvas_diagram(user, args).await?;
             let changes = list(args, "items")?;
 
             write(user, diagram.id, move |doc| {
@@ -168,7 +175,7 @@ async fn run(user: &User, tool: &str, args: &Value) -> Result<String, String> {
             .await
         }
         "delete_canvas_items" => {
-            let diagram = authorized(user, args, true).await?;
+            let diagram = canvas_diagram(user, args).await?;
             let ids: Vec<String> = list(args, "ids")?
                 .iter()
                 .filter_map(|id| id.as_str().map(str::to_owned))
@@ -326,7 +333,7 @@ async fn list_diagrams(user: &User) -> Result<String, String> {
 
     Ok(json!({
         "workspaces": workspaces.iter().map(|w| json!({ "id": w.id, "name": w.name })).collect::<Vec<_>>(),
-        "diagrams": diagrams.iter().map(|d| json!({ "id": d.id, "name": d.name, "workspace_id": d.workspace_id })).collect::<Vec<_>>(),
+        "diagrams": diagrams.iter().map(|d| json!({ "id": d.id, "name": d.name, "kind": d.kind, "workspace_id": d.workspace_id })).collect::<Vec<_>>(),
     })
     .to_string())
 }
@@ -347,13 +354,28 @@ async fn create_diagram(user: &User, args: &Value) -> Result<String, String> {
         return Err("You can't create diagrams in this workspace.".into());
     }
 
-    let diagram = Diagram::create_in(&workspace, user, &name).await.map_err(fail)?;
+    let kind = match args["kind"].as_str().unwrap_or("dbml") {
+        "dbml" => DiagramKind::Dbml,
+        "mermaid" => DiagramKind::Mermaid,
+        other => return Err(format!("kind must be dbml or mermaid, not {other}.")),
+    };
+    let diagram = Diagram::create_in(&workspace, user, &name, kind).await.map_err(fail)?;
 
     if let Some(dbml) = args["dbml"].as_str() {
         write_dbml(user, diagram.id, |doc| Ok(doc.replace_dbml(dbml))).await?;
     }
 
-    Ok(json!({ "id": diagram.id, "name": diagram.name }).to_string())
+    Ok(json!({ "id": diagram.id, "name": diagram.name, "kind": diagram.kind }).to_string())
+}
+
+/// A DBML diagram the user may edit: only those have a table canvas with positions, frames and notes.
+async fn canvas_diagram(user: &User, args: &Value) -> Result<Diagram, String> {
+    let diagram = authorized(user, args, true).await?;
+    if diagram.kind == DiagramKind::Mermaid {
+        return Err("This is a Mermaid diagram: it has no table canvas, frames or notes. Edit its Mermaid source with edit_dbml or replace_dbml; the editor lays it out.".into());
+    }
+
+    Ok(diagram)
 }
 
 async fn authorized(user: &User, args: &Value, editing: bool) -> Result<Diagram, String> {
@@ -394,7 +416,7 @@ async fn write_dbml(
 ) -> Result<String, String> {
     write(user, diagram_id, |doc| {
         let update = edit(doc)?;
-        Ok((format!("Saved. Current DBML:\n\n{}", doc.dbml()), update))
+        Ok((format!("Saved. Current source:\n\n{}", doc.dbml()), update))
     })
     .await
 }
@@ -579,20 +601,21 @@ fn tools() -> Value {
         },
         {
             "name": "create_diagram",
-            "description": "Create a diagram in a workspace, optionally with initial DBML.",
+            "description": "Create a diagram in a workspace: kind dbml (the default, a database diagram with a table canvas) or mermaid (any Mermaid diagram: flowchart, sequence, class, state, ER, gantt...), optionally with its initial source.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "workspace_id": { "type": "integer" },
                     "name": { "type": "string" },
-                    "dbml": { "type": "string", "description": "Initial DBML; defaults to a sample schema." },
+                    "kind": { "type": "string", "enum": ["dbml", "mermaid"] },
+                    "dbml": { "type": "string", "description": "Initial source: DBML, or Mermaid for kind mermaid. Defaults to a sample." },
                 },
                 "required": ["workspace_id", "name"],
             },
         },
         {
             "name": "edit_dbml",
-            "description": "Replace old_text with new_text in the diagram's DBML. old_text must match exactly once; include surrounding lines to make it unique. Use an empty-looking anchor like the last closing brace to append tables.",
+            "description": "Replace old_text with new_text in the diagram's source (DBML, or Mermaid for Mermaid diagrams). old_text must match exactly once; include surrounding lines to make it unique. Use an empty-looking anchor like the last closing brace to append tables.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "diagram_id": id, "old_text": { "type": "string" }, "new_text": { "type": "string" } },
@@ -601,7 +624,7 @@ fn tools() -> Value {
         },
         {
             "name": "replace_dbml",
-            "description": "Replace the diagram's whole DBML source. Prefer edit_dbml for small changes so collaborators' concurrent edits survive.",
+            "description": "Replace the diagram's whole source (DBML, or Mermaid for Mermaid diagrams). Prefer edit_dbml for small changes so collaborators' concurrent edits survive.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "diagram_id": id, "dbml": { "type": "string" } },

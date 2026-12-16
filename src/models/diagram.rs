@@ -3,7 +3,7 @@ use laravel::model::{create, model};
 use laravel::time::Timestamp;
 
 use crate::models::{Role, Section, User, Workspace, WorkspaceMember, workspace::access};
-use crate::support::diagram_doc::{DiagramDoc, SAMPLE_DBML};
+use crate::support::diagram_doc::{DiagramDoc, SAMPLE_DBML, SAMPLE_MERMAID};
 
 #[model]
 pub struct Diagram {
@@ -11,6 +11,7 @@ pub struct Diagram {
     pub workspace_id: u64,
     pub created_by: u64,
     pub name: String,
+    pub kind: DiagramKind,
     #[serde(skip)]
     pub state: String,
     /// A small base64 PNG of the canvas for the diagrams list, sent by the last editor who changed it.
@@ -21,13 +22,23 @@ pub struct Diagram {
 }
 
 impl Diagram {
-    pub async fn create_in(workspace: &Workspace, creator: &User, name: &str) -> laravel::Result<Self> {
-        let state = DiagramDoc::with_dbml(SAMPLE_DBML)?.state();
+    pub async fn create_in(
+        workspace: &Workspace,
+        creator: &User,
+        name: &str,
+        kind: DiagramKind,
+    ) -> laravel::Result<Self> {
+        let sample = match kind {
+            DiagramKind::Dbml => SAMPLE_DBML,
+            DiagramKind::Mermaid => SAMPLE_MERMAID,
+        };
+        let state = DiagramDoc::with_dbml(sample)?.state();
 
         let diagram = create!(Diagram {
             workspace_id: workspace.id,
             created_by: creator.id,
             name,
+            kind,
             state,
         })
         .await?;
@@ -99,6 +110,16 @@ pub struct DiagramVersion {
     pub positions: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// What a diagram's source is written in. Both keep it in the same `Y.Text("dbml")`; only DBML diagrams have
+/// a table canvas with positions, frames and notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, laravel::prelude::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagramKind {
+    #[default]
+    Dbml,
+    Mermaid,
 }
 
 /// Why a version was saved: a pause in editing, or right before an AI edit or a restore replaced the content.

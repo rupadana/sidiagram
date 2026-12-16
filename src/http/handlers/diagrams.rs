@@ -4,7 +4,8 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::models::{
-    Diagram, DiagramMember, DiagramPolicy, DocumentKind, DocumentVisit, Section, User, Workspace, WorkspacePolicy,
+    Diagram, DiagramKind, DiagramMember, DiagramPolicy, DocumentKind, DocumentVisit, Section, User, Workspace,
+    WorkspacePolicy,
 };
 
 #[laravel::input]
@@ -12,6 +13,7 @@ use crate::models::{
 pub struct DiagramForm {
     #[validate(required, max_length(150))]
     pub name: String,
+    pub kind: Option<DiagramKind>,
 }
 
 /// The active workspace's diagrams. Documents shared from elsewhere live on Discover.
@@ -38,7 +40,7 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     user.authorize(WorkspacePolicy::create_diagram, &workspace).await?;
 
-    let diagram = Diagram::create_in(&workspace, &user, &form.name).await?;
+    let diagram = Diagram::create_in(&workspace, &user, &form.name, form.kind.unwrap_or_default()).await?;
 
     Ok(redirect!(show, &diagram))
 }

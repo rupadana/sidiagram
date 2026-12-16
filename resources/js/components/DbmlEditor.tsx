@@ -54,6 +54,33 @@ const dbml = StreamLanguage.define<{ inSettings: boolean }>({
     },
 });
 
+const MERMAID_KEYWORDS =
+    /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(-v2)?|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|C4Context|sankey-beta|xychart-beta|block-beta|architecture-beta|kanban|packet-beta|subgraph|end|direction|participant|actor|loop|alt|else|opt|par|and|critical|break|rect|note|activate|deactivate|class|state|section|title|dateFormat|axisFormat|style|classDef|linkStyle|click)\b/;
+
+// ponytail: highlights keywords, strings, comments and arrows only; Mermaid itself reports syntax errors.
+const mermaid = StreamLanguage.define<null>({
+    startState: () => null,
+    token(stream) {
+        if (stream.eatSpace()) return null;
+        if (stream.match('%%')) {
+            stream.skipToEnd();
+            return 'comment';
+        }
+        if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return 'string';
+        if (
+            stream.match(
+                /^(<<?-+>>?|-+[->ox]+|=+>|-\.+->?|\|[^|]*\||[-=.]{2,}|[|}o]{1,2}--[|{o]{1,2}|[|}o]{1,2}\.\.[|{o]{1,2})/,
+            )
+        )
+            return 'operator';
+        if (stream.match(/^-?\d+(\.\d+)?/)) return 'number';
+        if (stream.match(MERMAID_KEYWORDS)) return 'keyword';
+        if (stream.match(/^[A-Za-z_][\w-]*/)) return 'variableName';
+        stream.next();
+        return null;
+    },
+});
+
 const highlight = HighlightStyle.define([
     { tag: tags.keyword, color: 'var(--cm-keyword)', fontWeight: '600' },
     { tag: tags.string, color: 'var(--cm-string)' },
@@ -83,7 +110,9 @@ export default function DbmlEditor({
     awareness,
     readOnly,
     jump,
+    language = 'dbml',
 }: {
+    language?: 'dbml' | 'mermaid';
     text: Y.Text;
     awareness: Awareness;
     readOnly: boolean;
@@ -102,7 +131,7 @@ export default function DbmlEditor({
                 extensions: [
                     basicSetup,
                     keymap.of([indentWithTab]),
-                    dbml,
+                    language === 'mermaid' ? mermaid : dbml,
                     syntaxHighlighting(highlight),
                     theme,
                     EditorView.lineWrapping,
@@ -113,7 +142,7 @@ export default function DbmlEditor({
         });
 
         return () => view.current?.destroy();
-    }, [text, awareness, readOnly]);
+    }, [text, awareness, readOnly, language]);
 
     useEffect(() => {
         const editor = view.current;

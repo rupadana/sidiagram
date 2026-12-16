@@ -35,6 +35,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { CanvasContext, FrameNode, NoteNode } from '../../components/CanvasNodes';
 import DbmlEditor from '../../components/DbmlEditor';
+import MermaidView, { mermaidPng } from '../../components/MermaidView';
 import ShareForm from '../../components/ShareForm';
 import { CursorChat, Cursors } from '../../components/Presence';
 import TableNode from '../../components/TableNode';
@@ -47,10 +48,10 @@ import type { ParseError, Position, TableData } from '../../lib/dbml';
 import { arrange, parse } from '../../lib/dbml';
 import type { DiffLine } from '../../lib/diff';
 import { diffLines, hunks } from '../../lib/diff';
-import type { Member, SharedProps } from '../../types';
+import type { DiagramKind, Member, SharedProps } from '../../types';
 
 interface Props {
-    diagram: { id: number; name: string };
+    diagram: { id: number; name: string; kind: DiagramKind };
     state: string;
     workspace: { id: number; name: string };
     can: { update: boolean; share: boolean; delete: boolean };
@@ -68,6 +69,9 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     const { doc, awareness, members: online, status } = useCollab(diagram.id, state, user, reverb);
     const connection = useConnectionStatus();
     const { dark } = useTheme();
+    const isMermaid = diagram.kind === 'mermaid';
+    const mermaidHost = useRef<HTMLDivElement>(null);
+    const background = dark ? '#09090b' : '#ffffff';
 
     const text = useMemo(() => doc.getText('dbml'), [doc]);
     const positions = useMemo(() => doc.getMap<Position>('positions'), [doc]);
@@ -89,9 +93,18 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     const frameDrag = useRef<{ start: XYPosition; origins: Map<string, XYPosition> } | null>(null);
     // The list's thumbnail: the whole diagram, sent a few seconds after this editor's own last change.
     useEffect(() => {
-        if (!can.update || !flow) return;
+        if (!can.update || (!flow && !isMermaid)) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const send = async () => {
+            if (isMermaid) {
+                const url = mermaidHost.current && (await mermaidPng(mermaidHost.current, background, [640, 400]));
+                if (url)
+                    await request('PUT', `/diagrams/${diagram.id}/preview`, { preview: url.split(',')[1] }).catch(
+                        () => {},
+                    );
+                return;
+            }
+            if (!flow) return;
             const viewport = canvas.current?.querySelector<HTMLElement>('.react-flow__viewport');
             const all = flow.getNodes();
             if (!viewport || all.length === 0) return;
@@ -123,7 +136,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
             doc.off('update', changed);
             clearTimeout(timer);
         };
-    }, [can.update, flow, doc, dark, diagram.id]);
+    }, [can.update, flow, doc, dark, diagram.id, isMermaid, background]);
     // A fresh object per click, so clicking the same table again still scrolls back to it.
     const [jump, setJump] = useState<{ line: number } | null>(null);
 
@@ -139,6 +152,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     };
 
     useEffect(() => {
+        if (isMermaid) return;
         let frame = 0;
 
         const render = () => {
@@ -174,7 +188,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
             positions.unobserve(render);
             canvasItems.unobserve(render);
         };
-    }, [text, positions, canvasItems, setNodes, setEdges]);
+    }, [text, positions, canvasItems, setNodes, setEdges, isMermaid]);
 
     const updateItem = (id: string, patch: Partial<CanvasItem>) => {
         const item = canvasItems.get(id);
@@ -222,6 +236,11 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
     };
 
     const exportPng = async () => {
+        if (isMermaid) {
+            const url = mermaidHost.current && (await mermaidPng(mermaidHost.current, background));
+            if (url) Object.assign(document.createElement('a'), { href: url, download: `${diagram.name}.png` }).click();
+            return;
+        }
         const viewport = canvas.current?.querySelector<HTMLElement>('.react-flow__viewport');
         if (!viewport) return;
         const url = await toPng(canvas.current!, { backgroundColor: dark ? '#09090b' : '#ffffff' });
@@ -284,7 +303,7 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                         ))}
                     </div>
 
-                    {can.update && (
+                    {can.update && !isMermaid && (
                         <Button variant="ghost" onClick={() => setModal('import')}>
                             <Upload aria-hidden="true" className="size-4" />{' '}
                             <span className="sr-only lg:not-sr-only">Import</span>
@@ -309,21 +328,40 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                             onClick={(e) => ((e.currentTarget.parentElement as HTMLDetailsElement).open = false)}
                             className="absolute right-0 z-20 mt-1 flex w-44 flex-col rounded-xl bg-white p-1 text-sm shadow-xl ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-800"
                         >
-                            {(['mysql', 'postgres', 'mssql', 'oracle'] as ExportFormat[]).map((format) => (
-                                <button
-                                    key={format}
-                                    onClick={() => exportSql(format)}
-                                    className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
-                                >
-                                    {format} SQL
-                                </button>
-                            ))}
+                            {(isMermaid ? [] : (['mysql', 'postgres', 'mssql', 'oracle'] as ExportFormat[])).map(
+                                (format) => (
+                                    <button
+                                        key={format}
+                                        onClick={() => exportSql(format)}
+                                        className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
+                                    >
+                                        {format} SQL
+                                    </button>
+                                ),
+                            )}
                             <button
-                                onClick={() => download(`${diagram.name}.dbml`, text.toJSON(), 'text/plain')}
+                                onClick={() =>
+                                    download(
+                                        `${diagram.name}.${isMermaid ? 'mmd' : 'dbml'}`,
+                                        text.toJSON(),
+                                        'text/plain',
+                                    )
+                                }
                                 className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
                             >
-                                DBML
+                                {isMermaid ? 'Mermaid' : 'DBML'}
                             </button>
+                            {isMermaid && (
+                                <button
+                                    onClick={() => {
+                                        const svg = mermaidHost.current?.querySelector('svg')?.outerHTML;
+                                        if (svg) download(`${diagram.name}.svg`, svg, 'image/svg+xml');
+                                    }}
+                                    className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
+                                >
+                                    SVG image
+                                </button>
+                            )}
                             <button
                                 onClick={() => void exportPng()}
                                 className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
@@ -380,10 +418,18 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                 >
                     <div
                         className="min-h-0 flex-1"
-                        onFocus={() => can.update && setActivity('Editing the DBML')}
+                        onFocus={() =>
+                            can.update && setActivity(isMermaid ? 'Editing the Mermaid' : 'Editing the DBML')
+                        }
                         onBlur={() => setActivity(null)}
                     >
-                        <DbmlEditor text={text} awareness={awareness} readOnly={!can.update} jump={jump} />
+                        <DbmlEditor
+                            text={text}
+                            awareness={awareness}
+                            readOnly={!can.update}
+                            jump={jump}
+                            language={isMermaid ? 'mermaid' : 'dbml'}
+                        />
                     </div>
                     {error && (
                         <div className="flex items-start gap-2 border-t border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
@@ -416,99 +462,107 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                     ref={canvas}
                     className={`${pane === 'diagram' ? 'block' : 'hidden'} relative min-w-0 flex-1 md:block`}
                 >
-                    <CanvasContext.Provider value={{ editable: can.update, editing, setEditing, update: updateItem }}>
-                        <ReactFlow
-                            nodes={nodes}
-                            edges={edges}
-                            nodeTypes={nodeTypes}
-                            onNodesChange={onNodesChange}
-                            onEdgesChange={onEdgesChange}
-                            onNodeClick={(_, node) => {
-                                const { line } = node.data as Partial<TableData>;
-                                if (node.type === 'table' && line) setJump({ line });
-                            }}
-                            onNodeDragStart={(_, node) => {
-                                const { name, text: note } = node.data as { name?: string; text?: string };
-                                setActivity(`Moving ${name || note?.split('\n')[0].slice(0, 30) || node.type}`);
-                                if (node.type !== 'frame') return;
-                                const inside = insideFrame(node, nodes).filter((n) => !n.selected);
-                                frameDrag.current = {
-                                    start: node.position,
-                                    origins: new Map(inside.map((n) => [n.id, n.position])),
-                                };
-                            }}
-                            onNodeDrag={(_, node) => {
-                                const drag = frameDrag.current;
-                                if (!drag || node.type !== 'frame') return;
-                                const dx = node.position.x - drag.start.x;
-                                const dy = node.position.y - drag.start.y;
-                                setNodes((current) =>
-                                    current.map((n) => {
-                                        const origin = drag.origins.get(n.id);
-                                        return origin ? { ...n, position: { x: origin.x + dx, y: origin.y + dy } } : n;
-                                    }),
-                                );
-                            }}
-                            onNodeDragStop={(_, __, dragged) => {
-                                const contained = nodes.filter((n) => frameDrag.current?.origins.has(n.id));
-                                frameDrag.current = null;
-                                setActivity(null);
-                                if (can.update) savePositions([...dragged, ...contained]);
-                            }}
-                            onNodesDelete={(deleted) =>
-                                doc.transact(() => deleted.forEach((node) => canvasItems.delete(node.id)))
-                            }
-                            deleteKeyCode={can.update ? ['Backspace', 'Delete'] : null}
-                            nodesDraggable={can.update}
-                            nodesConnectable={false}
-                            // A selected frame would otherwise jump above the tables inside it and swallow their clicks.
-                            elevateNodesOnSelect={false}
-                            minZoom={0.1}
-                            onInit={setFlow}
-                            fitView
+                    {isMermaid ? (
+                        <MermaidView source={text} dark={dark} host={mermaidHost} onError={setError} />
+                    ) : (
+                        <CanvasContext.Provider
+                            value={{ editable: can.update, editing, setEditing, update: updateItem }}
                         >
-                            <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-                            <Controls showInteractive={false} />
-                            <Cursors awareness={awareness} />
-                            <CursorChat awareness={awareness} surface={canvas} />
-                            {can.update && (
-                                <Panel position="bottom-center">
-                                    <div className="flex items-center gap-1 rounded-xl bg-white p-1 shadow-md ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-700">
-                                        <Button
-                                            variant="ghost"
-                                            onClick={() => addItem('note')}
-                                            title="Add a sticky note"
-                                        >
-                                            <StickyNote aria-hidden="true" className="size-4" /> Note
-                                        </Button>
-                                        <Button
-                                            variant="ghost"
-                                            onClick={() => addItem('frame')}
-                                            title="Add a frame to group part of the flow"
-                                        >
-                                            <Frame aria-hidden="true" className="size-4" /> Frame
-                                        </Button>
-                                        <span
-                                            aria-hidden="true"
-                                            className="mx-1 h-6 w-px bg-zinc-200 dark:bg-zinc-700"
-                                        />
-                                        <Button
-                                            variant="ghost"
-                                            onClick={autoArrange}
-                                            disabled={
-                                                nodes.filter((node) => node.type === 'table').length < 2 ||
-                                                error !== null
-                                            }
-                                            title="Lay out tables along their relationships"
-                                        >
-                                            <LayoutTemplate aria-hidden="true" className="size-4" /> Auto arrange
-                                        </Button>
-                                    </div>
-                                </Panel>
-                            )}
-                            <MiniMap pannable zoomable className="!hidden !rounded-xl !shadow-lg md:!block" />
-                        </ReactFlow>
-                    </CanvasContext.Provider>
+                            <ReactFlow
+                                nodes={nodes}
+                                edges={edges}
+                                nodeTypes={nodeTypes}
+                                onNodesChange={onNodesChange}
+                                onEdgesChange={onEdgesChange}
+                                onNodeClick={(_, node) => {
+                                    const { line } = node.data as Partial<TableData>;
+                                    if (node.type === 'table' && line) setJump({ line });
+                                }}
+                                onNodeDragStart={(_, node) => {
+                                    const { name, text: note } = node.data as { name?: string; text?: string };
+                                    setActivity(`Moving ${name || note?.split('\n')[0].slice(0, 30) || node.type}`);
+                                    if (node.type !== 'frame') return;
+                                    const inside = insideFrame(node, nodes).filter((n) => !n.selected);
+                                    frameDrag.current = {
+                                        start: node.position,
+                                        origins: new Map(inside.map((n) => [n.id, n.position])),
+                                    };
+                                }}
+                                onNodeDrag={(_, node) => {
+                                    const drag = frameDrag.current;
+                                    if (!drag || node.type !== 'frame') return;
+                                    const dx = node.position.x - drag.start.x;
+                                    const dy = node.position.y - drag.start.y;
+                                    setNodes((current) =>
+                                        current.map((n) => {
+                                            const origin = drag.origins.get(n.id);
+                                            return origin
+                                                ? { ...n, position: { x: origin.x + dx, y: origin.y + dy } }
+                                                : n;
+                                        }),
+                                    );
+                                }}
+                                onNodeDragStop={(_, __, dragged) => {
+                                    const contained = nodes.filter((n) => frameDrag.current?.origins.has(n.id));
+                                    frameDrag.current = null;
+                                    setActivity(null);
+                                    if (can.update) savePositions([...dragged, ...contained]);
+                                }}
+                                onNodesDelete={(deleted) =>
+                                    doc.transact(() => deleted.forEach((node) => canvasItems.delete(node.id)))
+                                }
+                                deleteKeyCode={can.update ? ['Backspace', 'Delete'] : null}
+                                nodesDraggable={can.update}
+                                nodesConnectable={false}
+                                // A selected frame would otherwise jump above the tables inside it and swallow their clicks.
+                                elevateNodesOnSelect={false}
+                                minZoom={0.1}
+                                onInit={setFlow}
+                                fitView
+                            >
+                                <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
+                                <Controls showInteractive={false} />
+                                <Cursors awareness={awareness} />
+                                <CursorChat awareness={awareness} surface={canvas} />
+                                {can.update && (
+                                    <Panel position="bottom-center">
+                                        <div className="flex items-center gap-1 rounded-xl bg-white p-1 shadow-md ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-700">
+                                            <Button
+                                                variant="ghost"
+                                                onClick={() => addItem('note')}
+                                                title="Add a sticky note"
+                                            >
+                                                <StickyNote aria-hidden="true" className="size-4" /> Note
+                                            </Button>
+                                            <Button
+                                                variant="ghost"
+                                                onClick={() => addItem('frame')}
+                                                title="Add a frame to group part of the flow"
+                                            >
+                                                <Frame aria-hidden="true" className="size-4" /> Frame
+                                            </Button>
+                                            <span
+                                                aria-hidden="true"
+                                                className="mx-1 h-6 w-px bg-zinc-200 dark:bg-zinc-700"
+                                            />
+                                            <Button
+                                                variant="ghost"
+                                                onClick={autoArrange}
+                                                disabled={
+                                                    nodes.filter((node) => node.type === 'table').length < 2 ||
+                                                    error !== null
+                                                }
+                                                title="Lay out tables along their relationships"
+                                            >
+                                                <LayoutTemplate aria-hidden="true" className="size-4" /> Auto arrange
+                                            </Button>
+                                        </div>
+                                    </Panel>
+                                )}
+                                <MiniMap pannable zoomable className="!hidden !rounded-xl !shadow-lg md:!block" />
+                            </ReactFlow>
+                        </CanvasContext.Provider>
+                    )}
                 </section>
             </div>
 

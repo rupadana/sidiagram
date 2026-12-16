@@ -32,6 +32,7 @@
         "html-to-image": "^1.11.13",
         "laravel-echo": "^2.6.3",
         "lucide-react": "^1.87.0",
+        "mermaid": "^12.4.1",
         "pusher-js": "^8.6.0",
         "react": "^19.3.0",
         "react-dom": "^19.3.0",

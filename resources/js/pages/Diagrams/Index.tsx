@@ -7,7 +7,7 @@ import { Preview, ViewToggle, useListView } from '../../components/ListView';
 import { Button, Field, Input, Modal } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import { ago } from '../../lib/time';
-import type { DiagramSummary, Role } from '../../types';
+import type { DiagramKind, DiagramSummary, Role } from '../../types';
 
 interface Props {
     workspace: { id: number; name: string; role: Role | null; diagrams: DiagramSummary[] } | null;
@@ -69,6 +69,29 @@ export default function Index({ workspace }: Props) {
                                 <Field label="Name" error={errors.name}>
                                     <Input name="name" placeholder="e.g. Billing schema" required autoFocus />
                                 </Field>
+                                <fieldset className="flex flex-col gap-2">
+                                    <legend className="mb-1 text-sm font-medium">Type</legend>
+                                    {kinds.map((kind) => (
+                                        <label
+                                            key={kind.value}
+                                            className="flex cursor-pointer items-start gap-3 rounded-lg p-3 ring-1 ring-zinc-200 has-checked:ring-2 has-checked:ring-teal-600 dark:ring-zinc-800"
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="kind"
+                                                value={kind.value}
+                                                defaultChecked={kind.value === 'dbml'}
+                                                className="mt-0.5 accent-teal-700"
+                                            />
+                                            <span className="flex flex-col">
+                                                <span className="text-sm font-medium">{kind.label}</span>
+                                                <span className="text-xs text-zinc-600 dark:text-zinc-400">
+                                                    {kind.description}
+                                                </span>
+                                            </span>
+                                        </label>
+                                    ))}
+                                </fieldset>
                                 <Button disabled={processing}>Create diagram</Button>
                             </>
                         )}
@@ -78,6 +101,19 @@ export default function Index({ workspace }: Props) {
         </AppLayout>
     );
 }
+
+const kinds: { value: DiagramKind; label: string; description: string }[] = [
+    {
+        value: 'dbml',
+        label: 'Default',
+        description: 'A database diagram: tables in DBML on a canvas you can arrange, with frames and notes.',
+    },
+    {
+        value: 'mermaid',
+        label: 'Mermaid',
+        description: 'Any Mermaid diagram: flowcharts, sequence, class, state, ER and more, drawn from its source.',
+    },
+];
 
 function DiagramList({ view, diagrams, onCreate }: { view: View; diagrams: DiagramSummary[]; onCreate?: () => void }) {
     if (diagrams.length === 0) {
@@ -117,7 +153,7 @@ function DiagramList({ view, diagrams, onCreate }: { view: View; diagrams: Diagr
                                     className="text-xs text-zinc-600 dark:text-zinc-400"
                                     title={new Date(diagram.updated_at).toLocaleString()}
                                 >
-                                    Updated {ago(diagram.updated_at)}
+                                    {diagram.kind === 'mermaid' && 'Mermaid · '}Updated {ago(diagram.updated_at)}
                                 </span>
                             </span>
                         </Link>
@@ -140,7 +176,7 @@ function DiagramList({ view, diagrams, onCreate }: { view: View; diagrams: Diagr
                             className="text-xs text-zinc-600 dark:text-zinc-400"
                             title={new Date(diagram.updated_at).toLocaleString()}
                         >
-                            Updated {ago(diagram.updated_at)}
+                            {diagram.kind === 'mermaid' && 'Mermaid · '}Updated {ago(diagram.updated_at)}
                         </span>
                     </Link>
                 </li>

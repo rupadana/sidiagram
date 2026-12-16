@@ -1,7 +1,7 @@
 use laravel::db::seeder;
 use laravel::model::create;
 
-use crate::models::{Diagram, User, Workspace};
+use crate::models::{Diagram, DiagramKind, User, Workspace};
 
 #[seeder(default, without_events)]
 pub async fn database() -> laravel::Result<()> {
@@ -13,7 +13,7 @@ pub async fn database() -> laravel::Result<()> {
     .await?;
 
     let workspace = Workspace::create_for(&user, "Test workspace").await?;
-    Diagram::create_in(&workspace, &user, "Sample schema").await?;
+    Diagram::create_in(&workspace, &user, "Sample schema", DiagramKind::Dbml).await?;
 
     Ok(())
 }

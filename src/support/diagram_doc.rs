@@ -23,6 +23,13 @@ Table posts {
 }
 "#;
 
+pub const SAMPLE_MERMAID: &str = r#"flowchart LR
+    signup[User signs up] --> verify{Email verified?}
+    verify -- yes --> welcome[Show the dashboard]
+    verify -- no --> remind[Send a reminder]
+    remind --> verify
+"#;
+
 /// A diagram's collaborative document: `Y.Text("dbml")`, `Y.Map("positions")` and `Y.Map("canvas")` (frames and notes).
 pub struct DiagramDoc {
     doc: Doc,

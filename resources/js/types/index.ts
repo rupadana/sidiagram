@@ -6,14 +6,18 @@ export interface User {
     email: string;
 }
 
+/** What a diagram is written in: DBML (the default, a database diagram) or Mermaid. */
+export type DiagramKind = 'dbml' | 'mermaid';
+
 export interface DiagramSummary {
     id: number;
     name: string;
+    kind: DiagramKind;
     workspace_id: number;
     updated_at: string;
 }
 
-export type DrawingSummary = DiagramSummary;
+export type DrawingSummary = Omit<DiagramSummary, 'kind'>;
 
 export type SectionAccess = 'none' | 'view' | 'edit';
 

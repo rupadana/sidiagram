@@ -1,5 +1,6 @@
 use app::models::{
-    ApiToken, Diagram, DiagramVersion, Role, SectionAccess, User, VersionReason, Workspace, WorkspaceMember,
+    ApiToken, Diagram, DiagramKind, DiagramVersion, Role, SectionAccess, User, VersionReason, Workspace,
+    WorkspaceMember,
 };
 use app::support::diagram_doc::{self, DiagramDoc};
 use laravel::broadcast;
@@ -9,7 +10,7 @@ use laravel::testing::prelude::*;
 async fn setup() -> laravel::Result<(User, Workspace, Diagram)> {
     let owner = User::factory().create().await?;
     let workspace = Workspace::create_for(&owner, "Team").await?;
-    let diagram = Diagram::create_in(&workspace, &owner, "Schema").await?;
+    let diagram = Diagram::create_in(&workspace, &owner, "Schema", DiagramKind::Dbml).await?;
 
     Ok((owner, workspace, diagram))
 }
@@ -387,7 +388,7 @@ async fn admins_change_a_members_section_access(app: Application) -> laravel::Re
 async fn discover_lists_recently_opened_documents_in_the_active_workspace(app: Application) -> laravel::Result<()> {
     let (owner, workspace, diagram) = setup().await?;
     let other = Workspace::create_for(&owner, "Other").await?;
-    let elsewhere = Diagram::create_in(&other, &owner, "Elsewhere").await?;
+    let elsewhere = Diagram::create_in(&other, &owner, "Elsewhere", DiagramKind::Dbml).await?;
 
     app.get(format!("/diagrams/{}", diagram.id))
         .acting_as(&owner)
@@ -463,6 +464,80 @@ async fn editors_keep_a_png_preview_for_the_list(app: Application) -> laravel::R
         .assert_ok()
         .assert_header("content-type", "image/png");
     app.get(&url).acting_as(&outsider).await.assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn mermaid_diagrams_keep_their_source_and_have_no_canvas(app: Application) -> laravel::Result<()> {
+    let (owner, workspace, _) = setup().await?;
+    let (_, token) = ApiToken::issue(&owner, "test", SectionAccess::Edit, SectionAccess::None).await?;
+    let _broadcasts = broadcast::fake();
+
+    app.post(format!("/workspaces/{}/diagrams", workspace.id))
+        .acting_as(&owner)
+        .form([("name", "Signup flow"), ("kind", "mermaid")])
+        .await
+        .assert_redirect();
+    let created = Diagram::query()
+        .filter(Diagram::name.eq("Signup flow"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(created.kind, DiagramKind::Mermaid);
+    assert!(DiagramDoc::load(&created.state)?.dbml().starts_with("flowchart"));
+
+    app.get(format!("/diagrams/{}", created.id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .component("Diagrams/Show")
+        .equals("diagram.kind", "mermaid");
+
+    let call = |name: &str, arguments: serde_json::Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let made = app
+        .post("/mcp")
+        .token(&token)
+        .json(call(
+            "create_diagram",
+            json!({ "workspace_id": workspace.id, "name": "Checkout", "kind": "mermaid", "dbml": "sequenceDiagram\n  A->>B: pay\n" }),
+        ))
+        .await;
+    made.assert_json_missing_path("result.isError");
+    let id = Diagram::query()
+        .filter(Diagram::name.eq("Checkout"))
+        .first_or_fail()
+        .await?
+        .id;
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call(
+            "edit_dbml",
+            json!({ "diagram_id": id, "old_text": "pay", "new_text": "pays" }),
+        ))
+        .await
+        .assert_json_missing_path("result.isError");
+    let read = app
+        .post("/mcp")
+        .token(&token)
+        .json(call("get_diagram", json!({ "diagram_id": id })))
+        .await;
+    let text = read.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let diagram: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(diagram["kind"], "mermaid");
+    assert_eq!(
+        diagram["source"].as_str().map(str::trim_end),
+        Some("sequenceDiagram\n  A->>B: pays")
+    );
+
+    app.post("/mcp")
+        .token(&token)
+        .json(call("arrange_tables", json!({ "diagram_id": id })))
+        .await
+        .assert_json_path("result.isError", true);
 
     Ok(())
 }
