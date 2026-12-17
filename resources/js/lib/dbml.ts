@@ -88,10 +88,13 @@ export function parse(dbml: string, positions: Record<string, Position>): ParseR
                 targetHandle: `${to.fieldNames[0]}-in`,
                 type: 'smoothstep',
                 label: `${from.relation} : ${to.relation}`,
-                labelStyle: { fontSize: 10, fontWeight: 600 },
+                // Colors are inline, not from CSS: the PNG export copies no CSS into the edges' SVG.
+                // zinc-500 reads on both the light and the dark canvas.
+                labelStyle: { fontSize: 10, fontWeight: 600, fill: '#ffffff' },
+                labelBgStyle: { fill: '#71717a' },
                 labelBgPadding: [4, 2],
                 labelBgBorderRadius: 4,
-                style: { strokeWidth: 1.5 },
+                style: { strokeWidth: 1.5, stroke: '#71717a' },
             });
         }
     }

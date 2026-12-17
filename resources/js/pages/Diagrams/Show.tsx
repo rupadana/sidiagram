@@ -242,8 +242,23 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
             return;
         }
         const viewport = canvas.current?.querySelector<HTMLElement>('.react-flow__viewport');
-        if (!viewport) return;
-        const url = await toPng(canvas.current!, { backgroundColor: dark ? '#09090b' : '#ffffff' });
+        const all = flow?.getNodes() ?? [];
+        if (!viewport || !flow || all.length === 0) return;
+        // The whole diagram at 100%, whatever the screen's zoom and scroll.
+        const bounds = flow.getNodesBounds(all);
+        const pad = 40;
+        const [width, height] = [bounds.width + pad * 2, bounds.height + pad * 2];
+        const url = await toPng(viewport, {
+            backgroundColor: dark ? '#09090b' : '#ffffff',
+            width,
+            height,
+            pixelRatio: 2,
+            style: {
+                width: `${width}px`,
+                height: `${height}px`,
+                transform: `translate(${pad - bounds.x}px, ${pad - bounds.y}px) scale(1)`,
+            },
+        });
         const link = Object.assign(document.createElement('a'), { href: url, download: `${diagram.name}.png` });
         link.click();
     };
@@ -354,8 +369,14 @@ export default function Show({ diagram, state, workspace, can, members }: Props)
                             {isMermaid && (
                                 <button
                                     onClick={() => {
-                                        const svg = mermaidHost.current?.querySelector('svg')?.outerHTML;
-                                        if (svg) download(`${diagram.name}.svg`, svg, 'image/svg+xml');
+                                        const svg = mermaidHost.current?.querySelector('svg');
+                                        // outerHTML writes HTML (<br> unclosed); an .svg file must be XML.
+                                        if (svg)
+                                            download(
+                                                `${diagram.name}.svg`,
+                                                new XMLSerializer().serializeToString(svg),
+                                                'image/svg+xml',
+                                            );
                                     }}
                                     className="min-h-11 rounded-lg px-3 py-1.5 text-left hover:bg-zinc-100 active:bg-zinc-200 md:min-h-0 dark:hover:bg-zinc-800"
                                 >
